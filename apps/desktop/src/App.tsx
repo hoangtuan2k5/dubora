@@ -318,7 +318,7 @@ function VideoPlayer({
       const audioState = liveAudioAt(state, time);
       const active = audioState.clips;
       let waiting = audioState.waiting;
-      for (const clip of active) {
+      for (const clip of audioState.preload) {
         let audio = clips.get(clip.index);
         if (!audio) {
           audio = new Audio(convertFileSrc(clip.path));
@@ -326,6 +326,7 @@ function VideoPlayer({
           audio.load();
           clips.set(clip.index, audio);
         }
+        if (!active.some((item) => item.index === clip.index)) continue;
         if (audio.error) {
           waiting = true;
           wantsPlayRef.current = false;
@@ -348,7 +349,7 @@ function VideoPlayer({
         bufferingRef.current = false;
         setBuffering(false);
         if (wasBuffering && wantsPlayRef.current && !element.ended) void element.play().catch(() => {});
-        const activeIndices = new Set(active.map((clip) => clip.index));
+        const activeIndices = new Set(audioState.preload.map((clip) => clip.index));
         for (const [index, audio] of clips) {
           if (!activeIndices.has(index)) {
             audio.pause();
@@ -356,6 +357,9 @@ function VideoPlayer({
             audio.load();
             clips.delete(index);
           }
+        }
+        for (const clip of audioState.preload) {
+          if (!active.some((item) => item.index === clip.index)) clips.get(clip.index)?.pause();
         }
         for (const clip of active) {
           const audio = clips.get(clip.index)!;
@@ -747,6 +751,7 @@ function ProjectStructureDiagram() {
 
 function App() {
   const [view, setView] = useState<"hub" | "library" | "settings" | "guide">("library");
+  const [settingsSection, setSettingsSection] = useState<"voice" | "project" | "ai" | "system">("voice");
   const [theme, setTheme] = useState<"dark" | "light">(() =>
     localStorage.getItem("theme") === "light" ? "light" : "dark",
   );
@@ -1545,6 +1550,11 @@ function App() {
           <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>
             <IconSettings size={19} /> Thiết lập
           </button>
+          {view === "settings" && <div className="settings-subnav" aria-label="Các mục thiết lập">
+            {([['voice', 'Giọng nói'], ['project', 'Thư mục dự án'], ['ai', 'AI & Dịch'], ['system', 'Hệ thống']] as const).map(([id, label]) => (
+              <button type="button" key={id} className={settingsSection === id ? "selected" : ""} aria-current={settingsSection === id ? "page" : undefined} onClick={() => setSettingsSection(id)}>{label}</button>
+            ))}
+          </div>}
           <button className={view === "guide" ? "active" : ""} onClick={() => setView("guide")}>
             <IconBook size={19} /> Hướng dẫn
           </button>
@@ -1998,8 +2008,9 @@ function App() {
           </section>
         ) : view === "settings" ? (
           <section className="settings-page page-enter" aria-label="Thiết lập">
+            <div className="settings-heading"><span>THIẾT LẬP / {({ voice: "GIỌNG NÓI", project: "THƯ MỤC", ai: "AI & DỊCH", system: "HỆ THỐNG" })[settingsSection]}</span><h1>{({ voice: "Giọng nói", project: "Thư mục dự án", ai: "AI & Dịch", system: "Hệ thống" })[settingsSection]}</h1><p>Điều chỉnh Dubora theo cách làm việc của bạn.</p></div>
             <div className="settings-grid">
-              <article className="panel config-panel">
+              <article className="panel config-panel" hidden={settingsSection !== "project"}>
                 <div className="panel-title"><span className="number">01</span><div><h2>Thư mục dự án</h2><p>Nơi chứa assets, work và outputs.</p></div></div>
                 <label htmlFor="project-root">Project root</label>
                 <div className="input-action">
@@ -2010,16 +2021,12 @@ function App() {
                 <div className="path-preview"><span>OUTPUT</span> {config.projectRoot ? `${config.projectRoot}/outputs` : "—"}</div>
               </article>
 
-              <article className="panel config-panel">
+              <article className="panel config-panel" hidden={settingsSection !== "voice"}>
                 <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn Azure hoặc KorvaTTS chạy trên máy, không cần API key.</p></div></div>
-                <label htmlFor="tts-provider">TTS provider</label>
-                <select id="tts-provider" value={config.ttsProvider} onChange={(event) => {
-                  const ttsProvider = event.target.value as AppConfig["ttsProvider"];
-                  setConfig({ ...config, ttsProvider });
-                }}>
-                  <option value="azure">Azure Speech</option>
-                  <option value="korva">KorvaTTS — miễn phí, chạy trên máy</option>
-                </select>
+                <label>TTS provider</label>
+                <div id="tts-provider" className="provider-options" role="group" aria-label="TTS provider">
+                  {([['azure', 'Azure Speech', 'Giọng chất lượng cao qua Azure'], ['korva', 'KorvaTTS', 'Miễn phí, chạy trên máy']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.ttsProvider === id ? "selected" : ""}`} aria-pressed={config.ttsProvider === id} onClick={() => setConfig({ ...config, ttsProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
+                </div>
                 {config.ttsProvider === "korva" && (
                   <>
                     <label htmlFor="korva-voice">Giọng KorvaTTS</label>
@@ -2042,7 +2049,7 @@ function App() {
                 <p>Máy sẽ tạm đệm nếu giọng chưa tạo kịp. Natural Voice cần tắt khi xem trực tiếp.</p>
               </article>
 
-              <article className="panel config-panel">
+              <article className="panel config-panel" hidden={settingsSection !== "voice" || config.ttsProvider !== "azure"}>
                 <div className="panel-title"><span className="number">03</span><div><h2>Azure Speech</h2><p>Khóa được lưu cục bộ trên máy.</p></div></div>
                 <label htmlFor="azure-key">Azure Speech key</label>
                 <div className="input-wrap"><IconKey size={18} /><input id="azure-key" type={showKey ? "text" : "password"} value={config.azureKey} onChange={(event) => setConfig({ ...config, azureKey: event.target.value })} placeholder="Nhập khóa Azure" autoComplete="off" /><button className="icon-button" onClick={() => setShowKey(!showKey)} aria-label={showKey ? "Ẩn Azure key" : "Hiện Azure key"}>{showKey ? <IconEyeOff size={18} /> : <IconEye size={18} />}</button></div>
@@ -2395,13 +2402,12 @@ function App() {
                 )}
               </article>
 
-              <article className="panel config-panel">
+              <article className="panel config-panel" hidden={settingsSection !== "ai"}>
                 <div className="panel-title"><span className="number">04</span><div><h2>AI dịch và Natural Voice</h2><p>Chọn provider và model cho các tính năng tùy chọn.</p></div></div>
-                <label htmlFor="ai-provider">Provider</label>
-                <div className="select-wrap"><select id="ai-provider" value={config.aiProvider} onChange={(event) => setConfig({ ...config, aiProvider: event.target.value as AppConfig["aiProvider"] })}>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="openai-compatible">OpenAI-compatible (Chat Completions)</option>
-                </select></div>
+                <label>Provider</label>
+                <div id="ai-provider" className="provider-options" role="group" aria-label="AI provider">
+                  {([['gemini', 'Google Gemini', 'Dịch qua Gemini'], ['openai-compatible', 'OpenAI-compatible', 'Chat Completions / 9Router']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.aiProvider === id ? "selected" : ""}`} aria-pressed={config.aiProvider === id} onClick={() => setConfig({ ...config, aiProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
+                </div>
                 {config.aiProvider === "gemini" ? <>
                 <label htmlFor="gemini-model">Gemini model</label>
                 <div className="input-wrap"><input id="gemini-model" value={config.geminiModel} onChange={(event) => setConfig({ ...config, geminiModel: event.target.value })} placeholder="gemini-3.5-flash-lite" /></div>
@@ -2443,9 +2449,9 @@ function App() {
                 </>}
               </article>
 
-              <UpdatePanel processing={busy} />
+              {settingsSection === "system" && <UpdatePanel processing={busy} />}
 
-              <article className="panel status-panel">
+              <article className="panel status-panel" hidden={settingsSection !== "system"}>
                 <div className="panel-title"><span className="number">05</span><div><h2>FFmpeg engine</h2><p>Yêu cầu filter rubberband.</p></div></div>
                 <div className={`engine-status ${ffmpeg?.ready ? "ready" : "missing"}`}>
                   {ffmpeg?.ready ? <IconCircleCheckFilled size={28} /> : <IconAlertTriangle size={28} />}
@@ -2455,7 +2461,7 @@ function App() {
               </article>
             </div>
 
-            <div className="settings-actions">
+            <div className="settings-actions"><span>{JSON.stringify(config) !== JSON.stringify(savedConfig) ? "Có thay đổi chưa lưu" : "Thiết lập đã lưu"}</span>
               <button className="secondary-button" onClick={cancelSettings}>Hủy</button>
               <button className="primary-button" onClick={save} disabled={saving || !config.projectRoot || (config.ttsProvider === "azure" && !config.azureKey)}>
                 {saving ? <IconLoader2 className="spin" size={18} /> : <IconCheck size={18} />} Lưu thiết lập

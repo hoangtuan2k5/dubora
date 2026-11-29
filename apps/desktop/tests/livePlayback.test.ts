@@ -28,3 +28,10 @@ test("plays only clips at the current time, including overlapping speech", () =>
   assert.deepEqual(liveAudioAt(state, 4).clips.map((clip) => clip.index), [2]);
   assert.deepEqual(liveAudioAt(state, 5).clips.map((clip) => clip.index), []);
 });
+
+test("preloads upcoming clips and drops clips after playback or a seek", () => {
+  assert.deepEqual(liveAudioAt(state, 0).preload.map((clip) => clip.index), [1, 2]);
+  assert.deepEqual(liveAudioAt(state, 4).preload.map((clip) => clip.index), [2]);
+  assert.deepEqual(liveAudioAt(state, 20).preload, []);
+  assert.deepEqual(liveAudioAt(state, 1).preload.map((clip) => clip.index), [1, 2]);
+});

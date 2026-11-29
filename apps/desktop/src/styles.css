@@ -381,6 +381,35 @@ main {
   overflow: auto;
 }
 
+.settings-subnav {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 4px 22px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.nav .settings-subnav button {
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.nav .settings-subnav button::before { display: none; }
+.nav .settings-subnav button.selected { color: var(--cyan); background: var(--cyan-soft); }
+
+.settings-heading { max-width: 1000px; margin: 8px auto 24px; width: 100%; }
+.settings-heading > span { color: var(--cyan); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.settings-heading h1 { margin: 6px 0 2px; font-size: 26px; }
+.settings-heading p { margin: 0; color: var(--muted); font-size: 13px; }
+.settings-grid { width: 100%; max-width: 1000px; margin: 0 auto; }
+.settings-grid [hidden] { display: none; }
+.provider-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.provider-option { display: grid; gap: 4px; padding: 15px; text-align: left; color: var(--text); background: var(--panel-raised); border: 1px solid var(--line); border-radius: 6px; }
+.provider-option span { color: var(--muted); font-size: 12px; }
+.provider-option.selected { border-color: var(--cyan); background: var(--cyan-soft); }
+
 .page-enter {
   animation: page-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
@@ -536,7 +565,7 @@ h1 {
 
 .settings-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-content: start;
 }
@@ -577,8 +606,21 @@ h1 {
 }
 
 .config-panel .live-setting input {
-  width: auto;
+  appearance: none;
+  width: 40px;
+  height: 23px;
+  flex: none;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--line);
+  transition: background 160ms ease;
 }
+
+.config-panel .live-setting input::before { content: ""; display: block; width: 17px; height: 17px; border-radius: 50%; background: var(--panel-raised); transition: transform 160ms ease; }
+.config-panel .live-setting input:checked { background: var(--cyan); border-color: var(--cyan); }
+.config-panel .live-setting input:checked::before { transform: translateX(17px); }
 
 .config-panel > select,
 .config-panel > input[type="number"] {
@@ -1118,6 +1160,8 @@ h1 {
 }
 
 .settings-actions {
+  position: sticky;
+  bottom: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -1126,7 +1170,15 @@ h1 {
   margin: 14px 0 0;
   padding-top: 14px;
   border-top: 1px solid var(--line-soft);
+  background: var(--ink);
+  width: 100%;
+  max-width: 1000px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-bottom: 14px;
 }
+
+.settings-actions > span { margin-right: auto; color: var(--muted); font-size: 12px; }
 
 .library-layout {
   display: grid;
@@ -2830,6 +2882,19 @@ button.guide-link:hover {
 }
 
 @media (max-width: 920px) {
+  .settings-subnav {
+    position: absolute;
+    right: 12px;
+    bottom: 72px;
+    width: 200px;
+    margin: 0;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--navy);
+    box-shadow: var(--shadow);
+  }
+
   .app-shell {
     display: block;
     padding-bottom: 67px;

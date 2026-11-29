@@ -523,38 +523,77 @@ fn render_mix(
     output: &Path,
     pcm: bool,
 ) -> Result<()> {
-    let mut command = ffmpeg.ffmpeg_command();
-    command.args(["-y", "-filter_complex_threads", "1"]);
-    for clip in clips {
-        command.arg("-i").arg(&clip.path);
+    let command_for = |option: &str| {
+        let mut command = ffmpeg.ffmpeg_command();
+        command.args(["-y", "-filter_complex_threads", "1"]);
+        for clip in clips {
+            command.arg("-i").arg(&clip.path);
+        }
+        command.arg(option).arg(filter).args(["-map", "[outa]"]);
+        if pcm {
+            command.args([
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_f32le",
+                "-rf64",
+                "auto",
+            ]);
+        } else {
+            command.args(["-c:a", "libmp3lame", "-q:a", "2"]);
+        }
+        command.arg(output);
+        command
+    };
+    let result = ffmpeg.checked(
+        &mut command_for("-filter_complex_script"),
+        "build voiceover",
+    );
+    if result.as_ref().is_err_and(|error| {
+        error
+            .to_string()
+            .contains("Unrecognized option 'filter_complex_script'")
+    }) {
+        return ffmpeg
+            .checked(&mut command_for("-/filter_complex"), "build voiceover")
+            .with_context(|| format!("Failed to create {}", output.display()));
     }
-    command
-        .arg("-filter_complex_script")
-        .arg(filter)
-        .args(["-map", "[outa]"]);
-    if pcm {
-        command.args([
-            "-ar",
-            "48000",
-            "-ac",
-            "1",
-            "-c:a",
-            "pcm_f32le",
-            "-rf64",
-            "auto",
-        ]);
-    } else {
-        command.args(["-c:a", "libmp3lame", "-q:a", "2"]);
-    }
-    command.arg(output);
-    ffmpeg
-        .checked(&mut command, "build voiceover")
-        .with_context(|| format!("Failed to create {}", output.display()))
+    result.with_context(|| format!("Failed to create {}", output.display()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn retries_removed_filter_script_option_with_modern_ffmpeg_syntax() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("dubora-ffmpeg-options-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let executable = dir.join("ffmpeg");
+        fs::write(
+            &executable,
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = '-filter_complex_script' ]; then echo \"Unrecognized option 'filter_complex_script'.\" >&2; exit 1; fi\n  if [ \"$arg\" = '-/filter_complex' ]; then exit 0; fi\ndone\nexit 1\n",
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        let ffmpeg = FfmpegPaths {
+            ffmpeg: executable,
+            ffprobe: "ffprobe".into(),
+        };
+        render_mix(
+            &ffmpeg,
+            &[],
+            &dir.join("filter.txt"),
+            &dir.join("out.wav"),
+            true,
+        )?;
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     fn clip(path: PathBuf, delay_ms: u64) -> MixClip {
         MixClip {
