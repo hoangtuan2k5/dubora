@@ -26,6 +26,8 @@ class ReleaseSourceLinksTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="dubora-release-guard-") as temp:
             path = Path(temp)
             subprocess.run(["git", "init", "-q", str(path)], check=True)
+            subprocess.run(["git", "-C", str(path), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(path), "config", "user.email", "test@example.invalid"], check=True)
             subprocess.run(["git", "-C", str(path), "config", "core.hooksPath", ".git/no-hooks"], check=True)
             (path / "sample").write_text("first\n")
             subprocess.run(["git", "-C", str(path), "add", "sample"], check=True)
