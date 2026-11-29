@@ -567,6 +567,24 @@ h1 {
   text-transform: uppercase;
 }
 
+.config-panel .live-setting {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  letter-spacing: normal;
+  text-transform: none;
+  font-size: 14px;
+}
+
+.config-panel .live-setting input {
+  width: auto;
+}
+
+.config-panel > select,
+.config-panel > input[type="number"] {
+  width: 100%;
+}
+
 .gemini-key-editor {
   overflow: hidden;
   border: 1px solid var(--line);
@@ -1206,6 +1224,69 @@ h1 {
 .library-player-overlay .media-player {
   width: min(1060px, 100%);
   max-height: calc(100vh - 60px);
+}
+
+.live-player-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 12px 14px;
+  color: var(--text);
+  background: var(--panel);
+  border-top: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+
+.live-player-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-player-options input[type="checkbox"] {
+  accent-color: var(--amber);
+}
+
+.live-player-options input[type="range"] {
+  width: 90px;
+  accent-color: var(--amber);
+}
+
+.live-player-options [role="status"] {
+  color: var(--quiet);
+}
+
+.live-dialog-overlay {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(3, 7, 12, 0.8);
+}
+
+.live-dialog {
+  width: min(520px, 100%);
+  padding: 24px;
+}
+
+.live-dialog h2 {
+  margin: 0 0 10px;
+}
+
+.live-dialog p {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.live-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
 }
 
 .media-player:fullscreen {

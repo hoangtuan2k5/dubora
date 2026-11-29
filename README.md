@@ -10,10 +10,11 @@ Tạo video lồng tiếng Việt từ video và phụ đề SRT tương ứng.
 
 1. Mở link trên và tìm mục **Assets**.
 2. Với Windows 64-bit, tải `Dubora-x64-installer-…-setup.exe` rồi chạy để cài đặt.
-3. Mở Dubora, chọn thư mục dự án và nhập Azure Speech key trong **Thiết lập**.
-   Cấu hình provider AI nếu dùng dịch phụ đề hoặc Natural Voice.
+3. Mở Dubora, chọn thư mục dự án và chọn Azure Speech hoặc KorvaTTS trong **Thiết lập**.
+   Azure cần Speech key; KorvaTTS chạy trên máy, không cần key. Cấu hình provider AI
+   nếu dùng dịch phụ đề hoặc Natural Voice.
 
-Installer đã kèm FFmpeg và yt-dlp; không cần cài Rust, Python hay Node.js để dùng.
+Installer đã kèm FFmpeg, yt-dlp và ONNX Runtime; không cần cài Rust, Python hay Node.js để dùng.
 File `Dubora-…-portable-dubora.exe` là binary ứng dụng riêng, không phải bộ portable
 đầy đủ kèm công cụ; nên dùng installer. CLI Linux được build từ source theo hướng
 dẫn bên dưới. Azure/Gemini có thể phát sinh chi phí theo tài khoản API của bạn.
@@ -32,11 +33,14 @@ Quy trình xử lý:
 2. Tìm file `.srt` tương ứng trong `assets/srt/`.
 3. Làm sạch phụ đề cuộn và nội dung trùng lặp.
 4. Mặc định coi phụ đề đã làm sạch là tiếng Việt.
-5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest.
+5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest (mặc định), hoặc KorvaTTS trên desktop.
 6. Tạo MP4 với hình ảnh gốc và âm thanh tiếng Việt.
 7. Ghi phụ đề tiếng Việt cạnh MP4, cùng tên gốc để trình phát tự nhận diện.
    Natural Voice gộp câu hoàn chỉnh và đặt thời gian theo lời nói đã render;
    pipeline cũ sao chép phụ đề tiếng Việt đã làm sạch.
+
+Thiết lập KorvaTTS và cách xem trong khi tạo giọng được mô tả tại
+[KorvaTTS and live playback](docs/korvatts-live.md).
 
 Bản Rust dùng chung một pipeline cho:
 
@@ -256,11 +260,12 @@ theo từng thư mục gốc dự án. Đổi tên hoặc xóa video cũng cập
 ### Build bằng GitHub Actions (khuyến nghị)
 
 Workflow `.github/workflows/build-windows.yml` chạy trên `windows-latest`.
-Push vào `main` khớp bộ lọc đường dẫn sẽ build cả `x64` và `x86`. Job release
-đọc mục phiên bản có số mới nhất trong `CHANGELOG.md`, tạo release
-`v<version>` với NSIS installer và file `.exe` portable nếu release đó chưa
-tồn tại. File build được đưa vào draft trước; chỉ publish khi source archive
-bên thứ ba đã được duyệt và checksum được xác minh như mô tả trong
+Push vào `main` khớp bộ lọc đường dẫn sẽ build cả `x64` và `x86`. Khi đẩy
+tag đã ký và được GitHub xác minh, workflow kiểm tra tag trỏ đến commit build,
+đọc phiên bản từ `CHANGELOG.md` và ghi chú tiếng Việt trong `docs/releases/`,
+rồi tạo release với NSIS installer và file `.exe` portable. File build được đưa
+vào draft trước rồi publish cùng link source upstream; trạng thái xác minh nguồn
+được mô tả trong
 [Third-Party Notices](THIRD_PARTY_NOTICES.md). Draft có sẵn được cập nhật khi
 chạy lại. Chạy workflow thủ công chỉ upload artifact, không tạo release.
 Artifact tạm được giữ ba ngày; file đính kèm release được giữ lâu dài.

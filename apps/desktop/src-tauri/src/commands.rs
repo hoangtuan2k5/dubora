@@ -1,16 +1,19 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use dubora_core::build_audio::{LiveAudioClip, build_live_clip};
 use dubora_core::ffmpeg::FfmpegPaths;
 use dubora_core::paths::{companion_output_srt, find_matching_srt, output_path};
 use dubora_core::srt::{parse_srt, time_to_seconds};
 use dubora_core::youtube::select_subtitle_language;
 use dubora_core::{
-    AZURE_VOICE, AzureConfig, AzureVoice, DubConfig, DubOptions, GeminiConfig, NaturalMode,
-    ProgressEvent, ProgressReporter, Provider, SourceTiming, Stage, VideoInfo, create_dubs,
-    delete_input_video, list_azure_voices, rename_input_video, repair_adjacent_youtube_subtitles,
+    AZURE_VOICE, AzureConfig, AzureVoice, DubConfig, DubOptions, GeminiConfig, KorvaConfig,
+    NaturalMode, ProgressEvent, ProgressReporter, Provider, SourceTiming, Stage, VideoInfo,
+    create_dubs, delete_input_video, list_azure_voices, rename_input_video,
+    repair_adjacent_youtube_subtitles,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -18,6 +21,41 @@ use tauri::{AppHandle, Emitter, Manager};
 static DUB_RUNNING: AtomicBool = AtomicBool::new(false);
 static DUB_CANCEL: AtomicBool = AtomicBool::new(false);
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
+static LIVE_STOP_CURRENT: AtomicBool = AtomicBool::new(false);
+static LIVE_JOB: Mutex<Option<LiveJob>> = Mutex::new(None);
+
+struct LiveJob {
+    id: String,
+    job_id: String,
+    video: String,
+    playback: VideoPlayback,
+    segments: Vec<dubora_core::srt::SrtSegment>,
+    tts_dir: PathBuf,
+    ffmpeg: FfmpegPaths,
+    ready: std::collections::HashSet<usize>,
+    clips: Vec<LiveAudioClip>,
+    generation_done: bool,
+    save_video: bool,
+    background: bool,
+    decision: Option<bool>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePlayback {
+    id: String,
+    job_id: String,
+    video: String,
+    playback: VideoPlayback,
+    clips: Vec<LiveAudioClip>,
+    buffered_through: Option<f64>,
+    generation_done: bool,
+    save_video: bool,
+    background: bool,
+    decision_made: bool,
+    error: Option<String>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -29,6 +67,11 @@ pub struct AppConfig {
     pub azure_voice: String,
     /// Optional expressive style supported by the selected Azure voice.
     pub azure_voice_style: String,
+    pub tts_provider: String,
+    pub korva_voice: String,
+    pub korva_workers: usize,
+    pub korva_steps: usize,
+    pub live_playback: bool,
     pub gemini_keys: String,
     pub ai_provider: String,
     pub gemini_model: String,
@@ -55,6 +98,11 @@ impl Default for AppConfig {
             azure_region: dubora_core::config::DEFAULT_AZURE_REGION.to_owned(),
             azure_voice: AZURE_VOICE.to_owned(),
             azure_voice_style: String::new(),
+            tts_provider: "azure".to_owned(),
+            korva_voice: "hoang_nam".to_owned(),
+            korva_workers: 2,
+            korva_steps: 16,
+            live_playback: false,
             gemini_keys: String::new(),
             ai_provider: "gemini".to_owned(),
             gemini_model: dubora_core::config::DEFAULT_GEMINI_MODEL.to_owned(),
@@ -179,7 +227,7 @@ pub struct LibraryMutationResult {
     pub videos: Vec<VideoInfo>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleCue {
     pub start: f64,
@@ -187,11 +235,90 @@ pub struct SubtitleCue {
     pub text: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPlayback {
     pub video_path: String,
     pub cues: Vec<SubtitleCue>,
+}
+
+#[tauri::command]
+pub fn get_live_playback(job_id: String) -> Result<Option<LivePlayback>, String> {
+    let current = LIVE_JOB
+        .lock()
+        .map_err(|_| "Không thể đọc trạng thái phát trực tiếp")?;
+    let Some(job) = current.as_ref().filter(|job| job.job_id == job_id) else {
+        return Ok(None);
+    };
+    let buffered_through = job
+        .segments
+        .get(job.clips.len())
+        .map(|segment| time_to_seconds(&segment.start))
+        .transpose()
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(Some(LivePlayback {
+        id: job.id.clone(),
+        job_id: job.job_id.clone(),
+        video: job.video.clone(),
+        playback: job.playback.clone(),
+        clips: job.clips.clone(),
+        buffered_through,
+        generation_done: job.generation_done,
+        save_video: job.save_video,
+        background: job.background,
+        decision_made: job.decision.is_some(),
+        error: job.error.clone(),
+    }))
+}
+
+#[tauri::command]
+pub fn set_live_save(live_id: String, save: bool) -> Result<(), String> {
+    let mut current = LIVE_JOB
+        .lock()
+        .map_err(|_| "Không thể cập nhật lựa chọn lưu")?;
+    let job = current
+        .as_mut()
+        .filter(|job| job.id == live_id)
+        .ok_or("Tác vụ phát trực tiếp không còn hoạt động")?;
+    if job.decision.is_some() {
+        return Err("Đã chốt lựa chọn lưu video".to_owned());
+    }
+    job.save_video = save;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn decide_live_save(live_id: String, save: bool) -> Result<(), String> {
+    let mut current = LIVE_JOB
+        .lock()
+        .map_err(|_| "Không thể cập nhật lựa chọn lưu")?;
+    let job = current
+        .as_mut()
+        .filter(|job| job.id == live_id)
+        .ok_or("Tác vụ phát trực tiếp không còn hoạt động")?;
+    if !job.generation_done {
+        return Err("Video chưa tạo xong giọng nói".to_owned());
+    }
+    if job.decision.is_some() {
+        return Err("Đã chốt lựa chọn lưu video".to_owned());
+    }
+    job.save_video = save;
+    job.decision = Some(save);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_live_playback(live_id: String, keep_processing: bool) -> Result<(), String> {
+    let mut current = LIVE_JOB.lock().map_err(|_| "Không thể đóng trình phát")?;
+    let job = current
+        .as_mut()
+        .filter(|job| job.id == live_id)
+        .ok_or("Tác vụ phát trực tiếp không còn hoạt động")?;
+    job.background = true;
+    if !keep_processing {
+        LIVE_STOP_CURRENT.store(true, Ordering::Release);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -219,6 +346,17 @@ pub fn save_config(app: AppHandle, config: AppConfig) -> Result<SaveConfigResult
     if root.is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
     }
+    if !matches!(config.tts_provider.as_str(), "azure" | "korva") {
+        return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned());
+    }
+    KorvaConfig {
+        voice: config.korva_voice.clone(),
+        workers: config.korva_workers,
+        steps: config.korva_steps,
+        runtime_path: None,
+    }
+    .validate()
+    .map_err(|error| format!("{error:#}"))?;
     let created_dirs = dubora_core::ensure_project_layout(Path::new(root))
         .map_err(|error| format!("{error:#}"))?;
     write_config(&config_path(&app)?, &config)?;
@@ -572,19 +710,64 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     if saved.project_root.trim().is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
     }
+    let live_enabled = saved.live_playback;
+    if live_enabled && request.targets.is_empty() {
+        return Err("Hãy chọn video để xem trực tiếp.".to_owned());
+    }
+    if live_enabled && request.natural_voice {
+        return Err(
+            "Xem trực tiếp hiện cần chế độ giọng tiêu chuẩn; hãy tắt Natural Voice.".to_owned(),
+        );
+    }
 
     let root = PathBuf::from(saved.project_root.trim());
     dubora_core::ensure_project_layout(&root).map_err(|error| format!("{error:#}"))?;
 
-    let azure = AzureConfig::new(saved.azure_key, saved.azure_region)
-        .and_then(|config| config.with_voice(saved.azure_voice))
-        .and_then(|config| config.with_style(saved.azure_voice_style))
-        .map_err(|error| format!("{error:#}"))?;
     let resource_dir = app.path().resource_dir().ok();
+    let provider = match saved.tts_provider.as_str() {
+        "azure" => Provider::Azure,
+        "korva" => Provider::Korva,
+        _ => return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned()),
+    };
+    if provider == Provider::Korva && request.natural_voice {
+        return Err(
+            "Natural Voice hiện cần Azure Speech; hãy tắt tùy chọn này khi dùng KorvaTTS."
+                .to_owned(),
+        );
+    }
+    let azure = if provider == Provider::Azure {
+        Some(
+            AzureConfig::new(saved.azure_key, saved.azure_region)
+                .and_then(|config| config.with_voice(saved.azure_voice))
+                .and_then(|config| config.with_style(saved.azure_voice_style))
+                .map_err(|error| format!("{error:#}"))?,
+        )
+    } else {
+        None
+    };
+    let korva = if provider == Provider::Korva {
+        let config = KorvaConfig {
+            voice: saved.korva_voice,
+            workers: saved.korva_workers,
+            steps: saved.korva_steps,
+            runtime_path: if cfg!(target_os = "windows") {
+                resource_dir
+                    .as_ref()
+                    .map(|dir| dir.join("onnxruntime/onnxruntime.dll"))
+            } else {
+                None
+            },
+        };
+        config.validate().map_err(|error| format!("{error:#}"))?;
+        Some(config)
+    } else {
+        None
+    };
     let config = DubConfig {
         root,
-        provider: Provider::Azure,
-        azure: Some(azure),
+        provider,
+        azure,
+        korva,
         gemini: (request.translate || request.natural_voice)
             .then(|| match saved.ai_provider.as_str() {
                 "gemini" => GeminiConfig::new(dubora_core::translate_gemini::parse_keys(
@@ -607,6 +790,10 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
         return Err("Một tác vụ lồng tiếng khác đang chạy".to_owned());
     }
     DUB_CANCEL.store(false, Ordering::Release);
+    LIVE_STOP_CURRENT.store(false, Ordering::Release);
+    if let Ok(mut current) = LIVE_JOB.lock() {
+        *current = None;
+    }
 
     let job_id = format!("job-{}", NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed));
     let task_job_id = job_id.clone();
@@ -646,6 +833,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                 struct JobProgress {
                     app: AppHandle,
                     job_id: String,
+                    live_enabled: bool,
                 }
                 impl ProgressReporter for JobProgress {
                     fn event(&self, event: ProgressEvent) {
@@ -659,12 +847,148 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                     }
                     fn is_cancelled(&self) -> bool {
                         DUB_CANCEL.load(Ordering::Acquire)
+                            || LIVE_STOP_CURRENT.load(Ordering::Acquire)
+                    }
+                    fn live_enabled(&self) -> bool {
+                        self.live_enabled
+                    }
+                    fn live_begin(
+                        &self,
+                        video: &Path,
+                        subtitle: &Path,
+                        tts_dir: &Path,
+                        label: &str,
+                        ffmpeg: &FfmpegPaths,
+                    ) -> anyhow::Result<()> {
+                        let segments = parse_srt(subtitle)?;
+                        if segments.is_empty() {
+                            anyhow::bail!("Không có phụ đề để phát trực tiếp");
+                        }
+                        let mut cues = Vec::with_capacity(segments.len());
+                        let mut previous_start = 0.0;
+                        for segment in &segments {
+                            let start = time_to_seconds(&segment.start)?;
+                            let end = time_to_seconds(&segment.end)?;
+                            if start < previous_start || end < start {
+                                anyhow::bail!("Thời gian phụ đề không hợp lệ cho phát trực tiếp");
+                            }
+                            previous_start = start;
+                            cues.push(SubtitleCue {
+                                start,
+                                end,
+                                text: segment.text.clone(),
+                            });
+                        }
+                        let job = LiveJob {
+                            id: format!("live-{}", NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed)),
+                            job_id: self.job_id.clone(),
+                            video: label.to_owned(),
+                            playback: VideoPlayback {
+                                video_path: video.display().to_string(),
+                                cues,
+                            },
+                            segments,
+                            tts_dir: tts_dir.to_path_buf(),
+                            ffmpeg: ffmpeg.clone(),
+                            ready: std::collections::HashSet::new(),
+                            clips: Vec::new(),
+                            generation_done: false,
+                            save_video: false,
+                            background: false,
+                            decision: None,
+                            error: None,
+                        };
+                        *LIVE_JOB
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("Không thể bắt đầu phát trực tiếp"))? =
+                            Some(job);
+                        Ok(())
+                    }
+                    fn live_segment_ready(&self, index: usize) -> anyhow::Result<()> {
+                        if !self.live_enabled {
+                            return Ok(());
+                        }
+                        {
+                            let mut current = LIVE_JOB
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("Không thể cập nhật đoạn giọng"))?;
+                            let job = current
+                                .as_mut()
+                                .filter(|job| job.job_id == self.job_id)
+                                .ok_or_else(|| anyhow::anyhow!("Không tìm thấy video đang phát"))?;
+                            job.ready.insert(index);
+                        }
+                        loop {
+                            let next = {
+                                let current = LIVE_JOB.lock().map_err(|_| {
+                                    anyhow::anyhow!("Không thể cập nhật đoạn giọng")
+                                })?;
+                                let job = current
+                                    .as_ref()
+                                    .filter(|job| job.job_id == self.job_id)
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("Không tìm thấy video đang phát")
+                                    })?;
+                                let position = job.clips.len();
+                                job.segments
+                                    .get(position)
+                                    .filter(|segment| job.ready.contains(&segment.index))
+                                    .map(|segment| {
+                                        (
+                                            job.id.clone(),
+                                            segment.clone(),
+                                            job.segments.get(position + 1).cloned(),
+                                            job.tts_dir.clone(),
+                                            job.ffmpeg.clone(),
+                                        )
+                                    })
+                            };
+                            let Some((id, segment, next_segment, tts_dir, ffmpeg)) = next else {
+                                break;
+                            };
+                            let clip = build_live_clip(
+                                &ffmpeg,
+                                &segment,
+                                next_segment.as_ref(),
+                                &tts_dir,
+                                &tts_dir
+                                    .parent()
+                                    .ok_or_else(|| anyhow::anyhow!("Thiếu thư mục làm việc"))?
+                                    .join("live"),
+                            )?;
+                            let mut current = LIVE_JOB
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("Không thể cập nhật đoạn giọng"))?;
+                            let job = current
+                                .as_mut()
+                                .filter(|job| job.id == id)
+                                .ok_or_else(|| anyhow::anyhow!("Video đang phát đã thay đổi"))?;
+                            job.clips.push(clip);
+                        }
+                        Ok(())
+                    }
+                    fn live_generation_done(&self) {
+                        if let Ok(mut current) = LIVE_JOB.lock()
+                            && let Some(job) =
+                                current.as_mut().filter(|job| job.job_id == self.job_id)
+                        {
+                            job.generation_done = true;
+                        }
+                    }
+                    fn live_save_decision(&self) -> Option<bool> {
+                        LIVE_JOB.lock().ok().and_then(|current| {
+                            current
+                                .as_ref()
+                                .filter(|job| job.job_id == self.job_id)
+                                .and_then(|job| job.decision)
+                        })
                     }
                 }
 
                 let reporter = JobProgress {
                     app: app.clone(),
                     job_id: task_job_id.clone(),
+                    live_enabled,
                 };
                 let options = DubOptions {
                     force: request.force,
@@ -694,6 +1018,16 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                             create_dubs(&config, Some(Path::new(&target)), options, &reporter).await
                         {
                             let detail = format!("{error:#}");
+                            if LIVE_STOP_CURRENT.swap(false, Ordering::AcqRel)
+                                && !DUB_CANCEL.load(Ordering::Acquire)
+                            {
+                                reporter.event(ProgressEvent::new(
+                                    Stage::Skip,
+                                    &target,
+                                    format!("Đã dừng video {target}"),
+                                ));
+                                continue;
+                            }
                             if reporter.is_cancelled() || detail.contains("cancelled") {
                                 result = Err(error);
                                 break;
@@ -718,6 +1052,12 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                     }
                     Err(error) => ProgressEvent::new(Stage::Error, "", format!("{error:#}")),
                 };
+                if event.stage == Stage::Error
+                    && let Ok(mut current) = LIVE_JOB.lock()
+                    && let Some(job) = current.as_mut().filter(|job| job.job_id == task_job_id)
+                {
+                    job.error = Some(event.message.clone());
+                }
                 DUB_RUNNING.store(false, Ordering::Release);
                 DUB_CANCEL.store(false, Ordering::Release);
                 reporter.event(event);
@@ -886,6 +1226,11 @@ mod tests {
             azure_region: "southeastasia".to_owned(),
             azure_voice: AZURE_VOICE.to_owned(),
             azure_voice_style: "chat".to_owned(),
+            tts_provider: "korva".to_owned(),
+            korva_voice: "khanh_vy".to_owned(),
+            korva_workers: 3,
+            korva_steps: 24,
+            live_playback: true,
             gemini_keys: "key1,key2".to_owned(),
             ai_provider: "openai-compatible".to_owned(),
             gemini_model: "another-gemini".to_owned(),
@@ -905,6 +1250,10 @@ mod tests {
         assert_eq!(loaded.azure_voice, AZURE_VOICE);
         assert!(loaded.azure_voice_style.is_empty());
         assert_eq!(loaded.ai_provider, "gemini");
+        assert_eq!(loaded.tts_provider, "azure");
+        assert_eq!(loaded.korva_workers, 2);
+        assert_eq!(loaded.korva_steps, 16);
+        assert!(!loaded.live_playback);
         assert_eq!(
             loaded.gemini_model,
             dubora_core::config::DEFAULT_GEMINI_MODEL

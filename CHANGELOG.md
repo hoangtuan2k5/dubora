@@ -11,6 +11,23 @@ heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
+### Added
+
+- Generate speech locally with KorvaTTS, configurable voice, workers, and inference steps.
+- Preview dubbing while segments are generated, with buffering and a choice to save or stop.
+
+### Changed
+
+- Track output settings so changing the TTS provider, voice, or steps rebuilds the video.
+- Require a verified signed tag before publishing a Windows release.
+- Add `KorvaConfig` to `DubConfig` and a `Korva` provider variant. This is a breaking change for Rust core library callers.
+
+### Fixed
+
+- Bundle matching FFmpeg and yt-dlp architectures in Windows x86 installers.
+
 ## [1.0.0] - 2026-11-28
 
 ### Added
@@ -138,7 +155,9 @@ First Dubora cut: shared Rust pipeline, Linux CLI, and Windows desktop app.
 - WebView2 black window during dub
 - YouTube imports kept as MP4 with repaired subtitles
 
-[Unreleased]: https://github.com/hoangtuan2k5/dubora/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/hoangtuan2k5/dubora/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.0
+[1.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v1.0.0
 [0.2.4]: https://github.com/hoangtuan2k5/dubora/releases/tag/v0.2.4
 [0.2.3]: https://github.com/hoangtuan2k5/dubora/releases/tag/v0.2.3
 [0.2.2]: https://github.com/hoangtuan2k5/dubora/releases/tag/v0.2.2

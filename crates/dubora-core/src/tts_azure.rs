@@ -614,15 +614,17 @@ pub async fn generate_all_tts(
 
     fs::create_dir_all(output_dir)
         .with_context(|| format!("Failed to create {}", output_dir.display()))?;
-    let missing: Vec<_> = segments
-        .into_iter()
-        .filter(|segment| {
-            let output = segment_path(output_dir, segment.index);
-            let text = prepare_tts_text(&segment.text);
-            let key = tts_cache_key("azure", &config.voice, &config.style, &text);
-            !is_fresh_audio_file(ffmpeg, &output, &key)
-        })
-        .collect();
+    let mut missing = Vec::new();
+    for segment in segments {
+        let output = segment_path(output_dir, segment.index);
+        let text = prepare_tts_text(&segment.text);
+        let key = tts_cache_key("azure", &config.voice, &config.style, &text);
+        if is_fresh_audio_file(ffmpeg, &output, &key) {
+            progress.live_segment_ready(segment.index)?;
+        } else {
+            missing.push(segment);
+        }
+    }
 
     progress.event(ProgressEvent::new(
         Stage::Tts,
@@ -655,9 +657,20 @@ pub async fn generate_all_tts(
     }
 
     let mut completed = 0;
-    while let Some(result) = tasks.join_next().await {
+    loop {
+        let result = tokio::select! {
+            result = tasks.join_next() => match result { Some(result) => result, None => break },
+            _ = sleep(Duration::from_millis(200)) => {
+                if progress.is_cancelled() {
+                    tasks.abort_all();
+                    bail!("Dub job cancelled");
+                }
+                continue;
+            }
+        };
         let result = result.context("TTS worker task failed")??;
         completed += 1;
+        progress.live_segment_ready(result.index)?;
         for message in result.attempt_errors {
             progress.event(ProgressEvent::new(Stage::Tts, video, message));
         }

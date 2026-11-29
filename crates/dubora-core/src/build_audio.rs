@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json;
 
 use crate::duration_solver::{
@@ -142,6 +143,66 @@ pub fn build_voiceover_track(
     work_dir: &Path,
 ) -> Result<()> {
     build_voiceover_track_with_tempo_cap(ffmpeg, input_srt, tts_dir, output_audio, work_dir, None)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAudioClip {
+    pub index: usize,
+    pub path: PathBuf,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Render a preview clip with the same timing and filters as the standard voiceover.
+pub fn build_live_clip(
+    ffmpeg: &FfmpegPaths,
+    segment: &crate::srt::SrtSegment,
+    next: Option<&crate::srt::SrtSegment>,
+    tts_dir: &Path,
+    live_dir: &Path,
+) -> Result<LiveAudioClip> {
+    let start = time_to_seconds(&segment.start)?;
+    let slot_end = time_to_seconds(next.map_or(&segment.end, |next| &next.start))?;
+    let available = (slot_end - start - f64::from(SEGMENT_HEADROOM_MS) / 1_000.0).max(0.1);
+    let input = tts_dir.join(format!("seg_{}.mp3", segment.index));
+    let duration = ffmpeg.audio_duration(&input)?;
+    let tempo = (duration / available).max(1.0);
+    let actual_ms = (duration * 1_000.0).ceil().max(1.0) as u32;
+    let rendered_audio_ms = (duration / tempo * 1_000.0).ceil().max(1.0) as u32;
+    let spec = EntryFilterSpec {
+        tempo,
+        rendered_audio_ms,
+        available_ms: (available * 1_000.0).round().max(1.0) as u32,
+        actual_ms,
+        speech_end_ms: None,
+        delay_ms: 0,
+        trim_mode: TrimMode::Always,
+    };
+    fs::create_dir_all(live_dir)?;
+    let output = live_dir.join(format!("seg_{}.mp3", segment.index));
+    let staged = live_dir.join(format!("seg_{}.pending.mp3", segment.index));
+    let filter = format!(
+        "{},alimiter=limit=0.95",
+        entry_filter_chain(spec, join_fades_enabled())?
+    );
+    let mut command = ffmpeg.ffmpeg_command();
+    command
+        .args(["-y", "-i"])
+        .arg(&input)
+        .args(["-af", &filter, "-codec:a", "libmp3lame", "-q:a", "2"])
+        .arg(&staged);
+    ffmpeg.checked(&mut command, "render live audio clip")?;
+    if output.exists() {
+        fs::remove_file(&output)?;
+    }
+    fs::rename(staged, &output)?;
+    Ok(LiveAudioClip {
+        index: segment.index,
+        path: output,
+        start,
+        end: start + (duration / tempo).min(available),
+    })
 }
 
 /// Build a voiceover from a mixed utterance/segment render manifest.

@@ -1,6 +1,5 @@
 # Build Windows .exe + NSIS installers for Dubora desktop.
-# Pushes to main build x64/x86 and publish a GitHub Release; manual runs build
-# and upload artifacts for inspection.
+# Pushes to main build x64/x86; pushes of verified signed tags publish releases.
 
 name: Build Windows
 
@@ -8,6 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "apps/desktop/**"
       - "crates/**"
@@ -17,6 +17,11 @@ on:
       - "scripts/changelog-release.py"
       - "scripts/prepare-ffmpeg-windows.ps1"
       - "scripts/prepare-ytdlp-windows.ps1"
+      - "scripts/prepare-onnxruntime-windows.ps1"
+      - "scripts/verify-release-tag.sh"
+      - "docs/releases/**"
+      - "THIRD_PARTY_NOTICES.md"
+      - "third_party/korvatts/**"
       - ".github/workflows/build-windows.yml"
 
 permissions:
@@ -65,11 +70,39 @@ jobs:
 
       - name: Stage bundled FFmpeg (rubberband)
         shell: pwsh
-        run: .\scripts\prepare-ffmpeg-windows.ps1
+        run: .\scripts\prepare-ffmpeg-windows.ps1 -Architecture ${{ matrix.arch }}
 
       - name: Stage bundled yt-dlp
         shell: pwsh
-        run: .\scripts\prepare-ytdlp-windows.ps1
+        run: .\scripts\prepare-ytdlp-windows.ps1 -Architecture ${{ matrix.arch }}
+
+      - name: Stage ONNX Runtime
+        shell: pwsh
+        run: .\scripts\prepare-onnxruntime-windows.ps1 -Architecture ${{ matrix.arch }}
+
+      - name: Verify bundled binary architectures
+        shell: pwsh
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          $expected = if ($env:BUILD_ARCH -eq 'x86') { 0x14c } else { 0x8664 }
+          $files = @(
+            'apps/desktop/src-tauri/resources/ffmpeg/ffmpeg.exe',
+            'apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe',
+            'apps/desktop/src-tauri/resources/yt-dlp/yt-dlp.exe',
+            'apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll'
+          )
+          foreach ($file in $files) {
+            $stream = [System.IO.File]::OpenRead($file)
+            try {
+              $reader = [System.IO.BinaryReader]::new($stream)
+              $stream.Position = 0x3c
+              $stream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $expected) {
+                throw "Wrong architecture for $file (expected $env:BUILD_ARCH)"
+              }
+            } finally { $stream.Dispose() }
+          }
 
       - name: Build Tauri app (NSIS)
         env:
@@ -133,7 +166,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -156,12 +189,15 @@ jobs:
           version="$(python3 scripts/changelog-release.py version)"
           tag="$(python3 scripts/changelog-release.py tag)"
           title="$(python3 scripts/changelog-release.py title)"
-          python3 scripts/changelog-release.py notes > "$RUNNER_TEMP/release-notes.md"
+          notes="docs/releases/${tag}.md"
+          test -s "$notes" || { echo "Missing Vietnamese release notes: $notes" >&2; exit 1; }
+          cp "$notes" "$RUNNER_TEMP/release-notes.md"
           cat >> "$RUNNER_TEMP/release-notes.md" <<'EOF'
 
           ### Mã nguồn bên thứ ba
 
-          - FFmpeg: https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+          - FFmpeg: https://github.com/GyanD/codexffmpeg/releases/tag/9.1 (x64), https://github.com/defisym/FFmpeg-Builds-Win32/releases/tag/autobuild-2026-11-28-19-44 (x86)
+          - FFmpeg upstream: https://github.com/FFmpeg/FFmpeg
           - yt-dlp: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
           - Thông tin phiên bản và giấy phép: THIRD_PARTY_NOTICES.md trong tài sản release.
 
@@ -174,12 +210,14 @@ jobs:
           echo "----- notes -----"
           cat "$RUNNER_TEMP/release-notes.md"
 
-      - name: Create tag and release
+      - name: Verify signed tag and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.changelog.outputs.tag }}
           RELEASE_TITLE: ${{ steps.changelog.outputs.title }}
         run: |
+          git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          bash scripts/verify-release-tag.sh "$RELEASE_TAG" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_REPOSITORY"
           mapfile -d '' assets < <(find release-assets -type f -name '*.exe' -print0)
           if (( ${#assets[@]} == 0 )); then
             echo "No .exe release assets found" >&2
@@ -190,19 +228,13 @@ jobs:
             echo "GitHub Release ${RELEASE_TAG} already exists; skip. Bump CHANGELOG.md to publish again."
             exit 0
           fi
-          git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" 2>/dev/null || true
-          tagged_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{}" 2>/dev/null || true)"
-          if [[ -n "$tagged_commit" && "$tagged_commit" != "$GITHUB_SHA" ]]; then
-            echo "::warning::Release unchanged: build commit differs from tag; create a new version."
-            exit 0
-          fi
           if [[ "$release_draft" == "true" ]]; then
             gh release upload "$RELEASE_TAG" "${assets[@]}" THIRD_PARTY_NOTICES.md LICENSE --clobber
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" THIRD_PARTY_NOTICES.md LICENSE \
-              --draft --target "$GITHUB_SHA" --title "$RELEASE_TITLE" \
+              --draft --verify-tag --title "$RELEASE_TITLE" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           python3 - <<'PYMANIFEST'

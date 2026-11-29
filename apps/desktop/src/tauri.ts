@@ -11,6 +11,11 @@ export type AppConfig = {
   azureVoice: string;
   /** Optional expressive style supported by the selected Azure voice. */
   azureVoiceStyle: string;
+  ttsProvider: "azure" | "korva";
+  korvaVoice: string;
+  korvaWorkers: number;
+  korvaSteps: number;
+  livePlayback: boolean;
   geminiKeys: string;
   aiProvider: "gemini" | "openai-compatible";
   geminiModel: string;
@@ -92,6 +97,20 @@ export type VideoPlayback = {
   cues: SubtitleCue[];
 };
 
+export type LivePlayback = {
+  id: string;
+  jobId: string;
+  video: string;
+  playback: VideoPlayback;
+  clips: { index: number; path: string; start: number; end: number }[];
+  bufferedThrough: number | null;
+  generationDone: boolean;
+  saveVideo: boolean;
+  background: boolean;
+  decisionMade: boolean;
+  error: string | null;
+};
+
 export type FfmpegStatus = {
   ready: boolean;
   path: string;
@@ -133,6 +152,11 @@ export const api = {
     invoke<LibraryMutationResult>("delete_video", { relativePath }),
   getVideoPlayback: (relativePath: string) =>
     invoke<VideoPlayback>("get_video_playback", { relativePath }),
+  getLivePlayback: (jobId: string) => invoke<LivePlayback | null>("get_live_playback", { jobId }),
+  setLiveSave: (liveId: string, save: boolean) => invoke<void>("set_live_save", { liveId, save }),
+  decideLiveSave: (liveId: string, save: boolean) => invoke<void>("decide_live_save", { liveId, save }),
+  closeLivePlayback: (liveId: string, keepProcessing: boolean) =>
+    invoke<void>("close_live_playback", { liveId, keepProcessing }),
   listVoices: (azureKey: string, azureRegion: string) =>
     invoke<AzureVoice[]>("list_voices", { request: { azureKey, azureRegion } }),
   defaultAzureVoice: () => invoke<string>("default_azure_voice"),

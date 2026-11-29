@@ -20,6 +20,33 @@ pub enum Provider {
     #[default]
     Azure,
     Edge,
+    Korva,
+}
+
+#[derive(Clone, Debug)]
+pub struct KorvaConfig {
+    pub voice: String,
+    pub workers: usize,
+    pub steps: usize,
+    pub runtime_path: Option<PathBuf>,
+}
+
+impl KorvaConfig {
+    pub fn validate(&self) -> Result<()> {
+        if !crate::tts_korva::VOICES
+            .iter()
+            .any(|(voice, _)| *voice == self.voice)
+        {
+            bail!("Unknown KorvaTTS voice");
+        }
+        if !(1..=8).contains(&self.workers) {
+            bail!("KorvaTTS workers must be between 1 and 8");
+        }
+        if !(16..=32).contains(&self.steps) {
+            bail!("KorvaTTS steps must be between 16 and 32");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -189,6 +216,7 @@ pub struct DubConfig {
     pub root: PathBuf,
     pub provider: Provider,
     pub azure: Option<AzureConfig>,
+    pub korva: Option<KorvaConfig>,
     pub gemini: Option<GeminiConfig>,
     pub ffmpeg: FfmpegPaths,
 }

@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+use crate::ffmpeg::FfmpegPaths;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,6 +49,31 @@ pub trait ProgressReporter: Send + Sync {
     /// Return true when the user requested cancellation.
     fn is_cancelled(&self) -> bool {
         false
+    }
+
+    fn live_enabled(&self) -> bool {
+        false
+    }
+
+    fn live_begin(
+        &self,
+        _video: &Path,
+        _subtitle: &Path,
+        _tts_dir: &Path,
+        _label: &str,
+        _ffmpeg: &FfmpegPaths,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn live_segment_ready(&self, _index: usize) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn live_generation_done(&self) {}
+
+    fn live_save_decision(&self) -> Option<bool> {
+        None
     }
 }
 

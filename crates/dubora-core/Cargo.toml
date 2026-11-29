@@ -10,11 +10,15 @@ description = "Shared pipeline for Vietnamese video dubbing"
 
 [dependencies]
 anyhow.workspace = true
+async-trait = "0.1"
 futures-util.workspace = true
+ndarray = "0.17"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 regex.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+supertonic-core = "0.1.1"
 tokio.workspace = true
 tokio-tungstenite.workspace = true

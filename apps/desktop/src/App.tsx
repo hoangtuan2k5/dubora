@@ -51,12 +51,14 @@ import {
   type AzureVoice,
   type DubProgress,
   type FfmpegStatus,
+  type LivePlayback,
   type Playlist,
   type VideoPlayback,
   type VideoInfo,
 } from "./tauri";
 import duboraLogoDark from "./assets/dubora-logo-dark.svg";
 import duboraLogoLight from "./assets/dubora-logo-light.svg";
+import { liveAudioAt } from "./livePlayback";
 
 const DEFAULT_CONFIG: AppConfig = {
   projectRoot: "",
@@ -64,6 +66,11 @@ const DEFAULT_CONFIG: AppConfig = {
   azureRegion: "southeastasia",
   azureVoice: DEFAULT_AZURE_VOICE,
   azureVoiceStyle: "",
+  ttsProvider: "azure",
+  korvaVoice: "hoang_nam",
+  korvaWorkers: 2,
+  korvaSteps: 16,
+  livePlayback: false,
   geminiKeys: "",
   aiProvider: "gemini",
   geminiModel: "gemini-3.5-flash-lite",
@@ -74,6 +81,13 @@ const DEFAULT_CONFIG: AppConfig = {
 };
 
 const POPULAR_LOCALES = ["vi-VN", "en-US", "de-DE", "zh-CN", "ja-JP", "ko-KR", "fr-FR", "en-GB"] as const;
+const KORVA_VOICES = [
+  ["hoang_nam", "Hoàng Nam"], ["khanh_vy", "Khánh Vy"],
+  ["ngoc_huyen", "Ngọc Huyền"], ["bao_kim", "Bảo Kim"],
+  ["quang_huy", "Quang Huy"], ["huu_dat", "Hữu Đạt"],
+  ["phuong_linh", "Phương Linh"], ["gia_bao", "Gia Bảo"],
+  ["quynh_nhu", "Quỳnh Như"], ["thanh_phong", "Thanh Phong"],
+] as const;
 
 type VoiceSortKey = "name" | "locale" | "gender";
 type VoiceSortDir = "asc" | "desc";
@@ -228,11 +242,23 @@ function VideoPlayer({
   playback,
   loading,
   onClose,
+  live = null,
+  duckOriginal = false,
+  onLiveSaveChange,
+  onLiveEnded,
+  liveSavePending = false,
+  livePolish = false,
 }: {
   video: VideoInfo | null;
   playback: VideoPlayback | null;
   loading: boolean;
   onClose: () => void;
+  live?: LivePlayback | null;
+  duckOriginal?: boolean;
+  onLiveSaveChange?: (save: boolean) => void;
+  onLiveEnded?: () => void;
+  liveSavePending?: boolean;
+  livePolish?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -240,6 +266,15 @@ function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [rate, setRate] = useState(1);
+  const [volume, setVolume] = useState(1);
+  const [buffering, setBuffering] = useState(false);
+  const [audioError, setAudioError] = useState("");
+  const liveRef = useRef(live);
+  const volumeRef = useRef(volume);
+  const wantsPlayRef = useRef(true);
+  const bufferingRef = useRef(false);
+  liveRef.current = live;
+  volumeRef.current = volume;
 
   useEffect(() => {
     const element = videoRef.current;
@@ -259,6 +294,100 @@ function VideoPlayer({
     };
   }, [playback]);
 
+  useEffect(() => {
+    if (!live || !playback) return;
+    const element = videoRef.current;
+    if (!element) return;
+    const clips = new Map<number, HTMLAudioElement>();
+    let frame = 0;
+    let disposed = false;
+    wantsPlayRef.current = true;
+    bufferingRef.current = false;
+    setAudioError("");
+    const step = () => {
+      if (disposed) return;
+      const state = liveRef.current;
+      if (!state || state.id !== live.id) return;
+      if (element.error) {
+        wantsPlayRef.current = false;
+        clips.forEach((audio) => audio.pause());
+        setAudioError("Không thể phát video nguồn. Hãy đóng trình phát để tiếp tục xử lý hoặc dừng video này.");
+        return;
+      }
+      const time = element.currentTime;
+      const audioState = liveAudioAt(state, time);
+      const active = audioState.clips;
+      let waiting = audioState.waiting;
+      for (const clip of active) {
+        let audio = clips.get(clip.index);
+        if (!audio) {
+          audio = new Audio(convertFileSrc(clip.path));
+          audio.preload = "auto";
+          audio.load();
+          clips.set(clip.index, audio);
+        }
+        if (audio.error) {
+          waiting = true;
+          wantsPlayRef.current = false;
+          setAudioError("Không thể phát đoạn giọng đã tạo. Hãy đóng trình phát và thử lại.");
+        } else {
+          const position = Math.max(0, time - clip.start);
+          if (audio.readyState >= HTMLMediaElement.HAVE_METADATA && Math.abs(audio.currentTime - position) > 0.12) {
+            audio.currentTime = position;
+          }
+          if (audio.seeking || audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) waiting = true;
+        }
+      }
+      if (waiting) {
+        bufferingRef.current = true;
+        if (!element.paused) element.pause();
+        clips.forEach((audio) => audio.pause());
+        setBuffering(true);
+      } else {
+        const wasBuffering = bufferingRef.current;
+        bufferingRef.current = false;
+        setBuffering(false);
+        if (wasBuffering && wantsPlayRef.current && !element.ended) void element.play().catch(() => {});
+        const activeIndices = new Set(active.map((clip) => clip.index));
+        for (const [index, audio] of clips) {
+          if (!activeIndices.has(index)) {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+            clips.delete(index);
+          }
+        }
+        for (const clip of active) {
+          const audio = clips.get(clip.index)!;
+          audio.volume = volumeRef.current;
+          audio.playbackRate = element.playbackRate;
+          if (element.paused || element.seeking || element.ended) audio.pause();
+          else if (audio.paused && !audio.ended) void audio.play().catch(() => {
+            wantsPlayRef.current = false;
+            bufferingRef.current = true;
+            element.pause();
+            setAudioError("Không thể phát âm thanh. Hãy nhấn Phát để thử lại.");
+          });
+        }
+      }
+      frame = window.requestAnimationFrame(step);
+    };
+    frame = window.requestAnimationFrame(step);
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(frame);
+      clips.forEach((audio) => { audio.pause(); audio.removeAttribute("src"); audio.load(); });
+      bufferingRef.current = false;
+      setBuffering(false);
+    };
+  }, [live?.id, playback]);
+
+  useEffect(() => {
+    if (!live || !videoRef.current) return;
+    videoRef.current.muted = !duckOriginal;
+    videoRef.current.volume = duckOriginal ? volume * Math.pow(10, -22 / 20) : 0;
+  }, [live?.id, duckOriginal, volume]);
+
   if (!video) {
     return <div className="player-empty"><IconPlayerPlayFilled size={28} /><p>Chọn video để bắt đầu xem.</p></div>;
   }
@@ -266,6 +395,13 @@ function VideoPlayer({
   const togglePlay = () => {
     const element = videoRef.current;
     if (!element) return;
+    if (live && bufferingRef.current && wantsPlayRef.current) {
+      wantsPlayRef.current = false;
+      setPlaying(false);
+      return;
+    }
+    wantsPlayRef.current = true;
+    setAudioError("");
     if (element.paused) element.play().catch(() => {});
     else element.pause();
   };
@@ -288,11 +424,22 @@ function VideoPlayer({
     else void panel.requestFullscreen();
   };
 
+  const closeVideo = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}).finally(onClose);
+    else onClose();
+  };
+
+  const finishVideo = () => {
+    if (!onLiveEnded) return;
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}).finally(onLiveEnded);
+    else onLiveEnded();
+  };
+
   return (
     <section className="media-player" ref={panelRef} aria-label={`Trình phát ${videoName(video)}`}>
       <div className="media-player-head">
         <div><span>Đang phát</span><strong>{videoName(video)}</strong></div>
-        <button className="icon-button" onClick={() => { releaseVideo(videoRef.current); onClose(); }} aria-label="Đóng trình phát" data-tooltip="Đóng"><IconX size={18} /></button>
+        <button className="icon-button" onClick={closeVideo} aria-label="Đóng trình phát" data-tooltip="Đóng"><IconX size={18} /></button>
       </div>
       <div className="media-frame">
         {playback ? (
@@ -300,11 +447,13 @@ function VideoPlayer({
             key={playback.videoPath}
             ref={videoRef}
             src={convertFileSrc(playback.videoPath)}
-            controls
-            onPlay={() => setPlaying(true)}
-            onPause={() => setPlaying(false)}
+            controls={!live}
+            onPlay={() => { wantsPlayRef.current = true; setPlaying(true); }}
+            onPause={() => { if (!bufferingRef.current) wantsPlayRef.current = false; setPlaying(false); }}
             onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
             onLoadedMetadata={(event) => setDuration(event.currentTarget.duration)}
+            onError={() => live && setAudioError("Không thể phát video nguồn. Hãy đóng trình phát để tiếp tục xử lý hoặc dừng video này.")}
+            onEnded={finishVideo}
           />
         ) : (
           <div className="player-loading">{loading ? <IconLoader2 className="spin" size={24} /> : <IconAlertTriangle size={24} />} {loading ? "Đang mở video…" : "Không thể mở video."}</div>
@@ -322,6 +471,14 @@ function VideoPlayer({
             {[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => <option key={value} value={value}>{value}×</option>)}
           </select>
           <button className="icon-button" onClick={toggleFullscreen} aria-label="Toàn màn hình" data-tooltip="Toàn màn hình"><IconMaximize size={19} /></button>
+        </div>
+      )}
+      {live && (
+        <div className="live-player-options">
+          <label><input type="checkbox" disabled={liveSavePending || live.decisionMade} checked={live.saveVideo} onChange={(event) => onLiveSaveChange?.(event.target.checked)} /> Lưu video sau khi xem</label>
+          <label>Âm lượng <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => setVolume(Number(event.target.value))} /></label>
+          <span role="status">{audioError || (buffering ? "Đang chờ tạo đoạn giọng tiếp theo…" : "Đang xem trực tiếp")}</span>
+          {livePolish && <span>Bản xem chưa áp dụng EQ hoặc chuẩn hóa âm lượng; video được lưu sẽ áp dụng các tùy chọn đã chọn.</span>}
         </div>
       )}
     </section>
@@ -608,6 +765,21 @@ function App() {
   const [activeVideo, setActiveVideo] = useState<VideoInfo | null>(null);
   const [playback, setPlayback] = useState<VideoPlayback | null>(null);
   const [loadingPlayback, setLoadingPlayback] = useState(false);
+  const [liveJobId, setLiveJobId] = useState<string | null>(null);
+  const [live, setLive] = useState<LivePlayback | null>(null);
+  const [liveEndedId, setLiveEndedId] = useState<string | null>(null);
+  const [liveDialog, setLiveDialog] = useState<"close" | "save" | null>(null);
+  const [liveSavePending, setLiveSavePending] = useState(false);
+  const [liveDuckOriginal, setLiveDuckOriginal] = useState(false);
+  const [livePolish, setLivePolish] = useState(false);
+  const liveSeenRef = useRef("");
+  const activeLiveJobRef = useRef("");
+  const lastTerminalJobRef = useRef("");
+  const liveDecidedRef = useRef(new Set<string>());
+  const liveStoppedRef = useRef(new Set<string>());
+  const liveDialogRef = useRef<HTMLDivElement>(null);
+  const videosRef = useRef<VideoInfo[]>([]);
+  videosRef.current = videos;
   const [force, setForce] = useState(false);
   const [forceTts, setForceTts] = useState(false);
   const [translate, setTranslate] = useState(false);
@@ -777,9 +949,24 @@ function App() {
         }
 
         if (terminal) {
+          lastTerminalJobRef.current = event.jobId;
           setBusy(false);
+          setLiveJobId(null);
+          setLive(null);
+          setLiveDialog(null);
+          if (activeLiveJobRef.current === event.jobId) {
+            activeLiveJobRef.current = "";
+            setActiveVideo(null);
+            setPlayback(null);
+          }
           const root = projectRootRef.current;
-          if (root) void scan(root);
+          if (root) {
+            void scan(root).then(() => {
+              if (event.stage === "error") setNotice(event.message);
+            });
+          } else if (event.stage === "error") {
+            setNotice(event.message);
+          }
         }
       })
       .then((stop) => (active ? (unlisten = stop) : stop()))
@@ -793,6 +980,81 @@ function App() {
     // Tauri listeners and initial config load once for the app lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!liveJobId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const state = await api.getLivePlayback(liveJobId);
+        if (!active) return;
+        if (state) {
+          setLive(state);
+          if (state.id !== liveSeenRef.current) {
+            liveSeenRef.current = state.id;
+            setLiveEndedId(null);
+            setLiveDialog(null);
+            if (!state.background) {
+              ++playRequestRef.current;
+              setActiveVideo(videosRef.current.find((video) => video.relativePath === state.video) ?? {
+                relativePath: state.video, hasSrt: true, hasOutput: false, addedAt: 0,
+              });
+              setPlayback(state.playback);
+              setLoadingPlayback(false);
+            }
+          }
+        }
+      } catch (error) {
+        if (active) setNotice(`Không thể theo dõi phát trực tiếp: ${describeError(error)}`);
+      }
+      if (active) timer = setTimeout(poll, 300);
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [liveJobId]);
+
+  useEffect(() => {
+    if (!live || !live.generationDone || live.decisionMade || live.error || liveStoppedRef.current.has(live.id)
+      || liveDecidedRef.current.has(live.id) || (!live.background && liveEndedId !== live.id)) return;
+    if (!live.saveVideo) {
+      setLiveDialog("save");
+      return;
+    }
+    liveDecidedRef.current.add(live.id);
+    void api.decideLiveSave(live.id, true).then(() => setLiveDialog(null)).catch((error) => {
+      liveDecidedRef.current.delete(live.id);
+      setNotice(`Không thể lưu video: ${describeError(error)}`);
+    });
+  }, [live, liveEndedId]);
+
+  useEffect(() => {
+    if (!liveDialog || !liveDialogRef.current) return;
+    const dialog = liveDialogRef.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const buttons = [...dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    buttons[0]?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && liveDialog === "close") {
+        event.preventDefault();
+        setLiveDialog(null);
+      } else if (event.key === "Tab" && buttons.length) {
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        if (event.shiftKey && index <= 0) {
+          event.preventDefault();
+          buttons[buttons.length - 1].focus();
+        } else if (!event.shiftKey && (index === -1 || index === buttons.length - 1)) {
+          event.preventDefault();
+          buttons[0].focus();
+        }
+      }
+    };
+    dialog.addEventListener("keydown", onKeyDown);
+    return () => {
+      dialog.removeEventListener("keydown", onKeyDown);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [liveDialog]);
 
   useEffect(() => {
     // Avoid smooth scrolling on every batch — can contribute to WebView jank.
@@ -844,6 +1106,7 @@ function App() {
     try {
       const result = await api.saveConfig(config);
       setSavedConfig(config);
+      if (config.ttsProvider === "korva" || config.livePlayback) setNaturalVoice(false);
       const status = await api.ffmpegStatus();
       setFfmpeg(status);
       const scanned = await scan(config.projectRoot);
@@ -1162,7 +1425,7 @@ function App() {
     setProgress(null);
     setNotice("");
     try {
-      await api.startDub(
+      const jobId = await api.startDub(
         targets,
         force,
         forceTts,
@@ -1174,9 +1437,54 @@ function App() {
         loudnessNormalize,
         voiceoverEq,
       );
+      if (savedConfig.livePlayback && lastTerminalJobRef.current !== jobId) {
+        liveSeenRef.current = "";
+        activeLiveJobRef.current = jobId;
+        setLiveDuckOriginal(duckOriginal);
+        setLivePolish(loudnessNormalize || voiceoverEq);
+        setLiveJobId(jobId);
+      }
     } catch (error) {
       setBusy(false);
       setNotice(`Job thất bại: ${describeError(error)}`);
+    }
+  };
+
+  const updateLiveSave = async (save: boolean) => {
+    if (!live || liveSavePending) return;
+    setLiveSavePending(true);
+    try {
+      await api.setLiveSave(live.id, save);
+      setLive((current) => current?.id === live.id ? { ...current, saveVideo: save } : current);
+    } catch (error) {
+      setNotice(`Không thể thay đổi lựa chọn lưu: ${describeError(error)}`);
+    } finally {
+      setLiveSavePending(false);
+    }
+  };
+
+  const chooseLiveSave = async (save: boolean) => {
+    if (!live || liveDecidedRef.current.has(live.id)) return;
+    liveDecidedRef.current.add(live.id);
+    try {
+      await api.decideLiveSave(live.id, save);
+      setLiveDialog(null);
+    } catch (error) {
+      liveDecidedRef.current.delete(live.id);
+      setNotice(`Không thể chốt lựa chọn lưu: ${describeError(error)}`);
+    }
+  };
+
+  const closeLive = async (keepProcessing: boolean) => {
+    if (!live) return;
+    try {
+      await api.closeLivePlayback(live.id, keepProcessing);
+      if (!keepProcessing) liveStoppedRef.current.add(live.id);
+      setLive((current) => current?.id === live.id ? { ...current, background: true } : current);
+      setLiveDialog(null);
+      closePlayer();
+    } catch (error) {
+      setNotice(`Không thể đóng trình phát: ${describeError(error)}`);
     }
   };
 
@@ -1668,7 +1976,7 @@ function App() {
                 </div>
               </article>
 
-              <VideoPlayer video={activeVideo} playback={playback} loading={loadingPlayback} onClose={closePlayer} />
+              {(!live || live.background) && <VideoPlayer video={activeVideo} playback={playback} loading={loadingPlayback} onClose={closePlayer} />}
 
               <article className="panel hub-queue">
                 <div className="panel-title">
@@ -1703,7 +2011,39 @@ function App() {
               </article>
 
               <article className="panel config-panel">
-                <div className="panel-title"><span className="number">02</span><div><h2>Azure Speech</h2><p>Khóa được lưu cục bộ trên máy.</p></div></div>
+                <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn Azure hoặc KorvaTTS chạy trên máy, không cần API key.</p></div></div>
+                <label htmlFor="tts-provider">TTS provider</label>
+                <select id="tts-provider" value={config.ttsProvider} onChange={(event) => {
+                  const ttsProvider = event.target.value as AppConfig["ttsProvider"];
+                  setConfig({ ...config, ttsProvider });
+                }}>
+                  <option value="azure">Azure Speech</option>
+                  <option value="korva">KorvaTTS — miễn phí, chạy trên máy</option>
+                </select>
+                {config.ttsProvider === "korva" && (
+                  <>
+                    <label htmlFor="korva-voice">Giọng KorvaTTS</label>
+                    <select id="korva-voice" value={config.korvaVoice} onChange={(event) => setConfig({ ...config, korvaVoice: event.target.value })}>
+                      {KORVA_VOICES.map(([voice, label]) => <option value={voice} key={voice}>{label}</option>)}
+                    </select>
+                    <label htmlFor="korva-workers">Số đoạn tạo đồng thời</label>
+                    <input id="korva-workers" type="number" min="1" max="8" step="1" value={config.korvaWorkers} onChange={(event) => setConfig({ ...config, korvaWorkers: Number(event.target.value) })} />
+                    <label htmlFor="korva-steps">Số bước tạo giọng</label>
+                    <input id="korva-steps" type="number" min="16" max="32" step="1" value={config.korvaSteps} onChange={(event) => setConfig({ ...config, korvaSteps: Number(event.target.value) })} />
+                    <p>Lần đầu sử dụng cần tải model khoảng 382 MiB. Nhiều đoạn đồng thời dùng thêm RAM; ít bước hơn có thể nhanh hơn.</p>
+                  </>
+                )}
+                <label className="live-setting">
+                  <input type="checkbox" checked={config.livePlayback} onChange={(event) => {
+                    setConfig({ ...config, livePlayback: event.target.checked });
+                  }} />
+                  Xem trực tiếp trong khi tạo giọng
+                </label>
+                <p>Máy sẽ tạm đệm nếu giọng chưa tạo kịp. Natural Voice cần tắt khi xem trực tiếp.</p>
+              </article>
+
+              <article className="panel config-panel">
+                <div className="panel-title"><span className="number">03</span><div><h2>Azure Speech</h2><p>Khóa được lưu cục bộ trên máy.</p></div></div>
                 <label htmlFor="azure-key">Azure Speech key</label>
                 <div className="input-wrap"><IconKey size={18} /><input id="azure-key" type={showKey ? "text" : "password"} value={config.azureKey} onChange={(event) => setConfig({ ...config, azureKey: event.target.value })} placeholder="Nhập khóa Azure" autoComplete="off" /><button className="icon-button" onClick={() => setShowKey(!showKey)} aria-label={showKey ? "Ẩn Azure key" : "Hiện Azure key"}>{showKey ? <IconEyeOff size={18} /> : <IconEye size={18} />}</button></div>
                 <label htmlFor="azure-region">Region</label>
@@ -2056,7 +2396,7 @@ function App() {
               </article>
 
               <article className="panel config-panel">
-                <div className="panel-title"><span className="number">03</span><div><h2>AI dịch và Natural Voice</h2><p>Chọn provider và model cho các tính năng tùy chọn.</p></div></div>
+                <div className="panel-title"><span className="number">04</span><div><h2>AI dịch và Natural Voice</h2><p>Chọn provider và model cho các tính năng tùy chọn.</p></div></div>
                 <label htmlFor="ai-provider">Provider</label>
                 <div className="select-wrap"><select id="ai-provider" value={config.aiProvider} onChange={(event) => setConfig({ ...config, aiProvider: event.target.value as AppConfig["aiProvider"] })}>
                   <option value="gemini">Google Gemini</option>
@@ -2106,7 +2446,7 @@ function App() {
               <UpdatePanel processing={busy} />
 
               <article className="panel status-panel">
-                <div className="panel-title"><span className="number">04</span><div><h2>FFmpeg engine</h2><p>Yêu cầu filter rubberband.</p></div></div>
+                <div className="panel-title"><span className="number">05</span><div><h2>FFmpeg engine</h2><p>Yêu cầu filter rubberband.</p></div></div>
                 <div className={`engine-status ${ffmpeg?.ready ? "ready" : "missing"}`}>
                   {ffmpeg?.ready ? <IconCircleCheckFilled size={28} /> : <IconAlertTriangle size={28} />}
                   <div><strong>{ffmpeg?.ready ? "Sẵn sàng xử lý" : "Chưa sẵn sàng"}</strong><span>{ffmpeg?.message || "Đang kiểm tra…"}</span></div>
@@ -2117,7 +2457,7 @@ function App() {
 
             <div className="settings-actions">
               <button className="secondary-button" onClick={cancelSettings}>Hủy</button>
-              <button className="primary-button" onClick={save} disabled={saving || !config.projectRoot || !config.azureKey}>
+              <button className="primary-button" onClick={save} disabled={saving || !config.projectRoot || (config.ttsProvider === "azure" && !config.azureKey)}>
                 {saving ? <IconLoader2 className="spin" size={18} /> : <IconCheck size={18} />} Lưu thiết lập
               </button>
             </div>
@@ -2241,7 +2581,7 @@ function App() {
                     body="AI lập Speech Plan, Azure nhận SSML theo khả năng giọng và Dubora chỉ kéo giãn âm thanh trong giới hạn an toàn."
                     hint="Cần cấu hình provider AI. Mặc định Cân bằng: block giải thích chỉ được dịch chuyển tối đa 250 ms trong cùng sync island."
                     checked={naturalVoice}
-                    disabled={!aiReady && !naturalVoice}
+                    disabled={(!aiReady || savedConfig.ttsProvider === "korva" || savedConfig.livePlayback) && !naturalVoice}
                     onChange={setNaturalVoice}
                   />
                   {naturalVoice && (
@@ -2460,7 +2800,7 @@ function App() {
                 </div>
               </article>
             </div>
-            {activeVideo && (
+            {activeVideo && !live && (
               <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát video">
                 <VideoPlayer video={activeVideo} playback={playback} loading={loadingPlayback} onClose={closePlayer} />
               </div>
@@ -2468,6 +2808,48 @@ function App() {
           </section>
         )}
       </main>
+      {live && !live.background && activeVideo && (
+        <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát trực tiếp">
+          <VideoPlayer
+            video={activeVideo}
+            playback={playback}
+            loading={loadingPlayback}
+            live={live}
+            duckOriginal={liveDuckOriginal}
+            livePolish={livePolish}
+            liveSavePending={liveSavePending}
+            onLiveSaveChange={(save) => void updateLiveSave(save)}
+            onLiveEnded={() => setLiveEndedId(live.id)}
+            onClose={() => setLiveDialog("close")}
+          />
+        </div>
+      )}
+      {live && liveDialog && (
+        <div className="live-dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="live-dialog-title">
+          <div className="panel live-dialog" ref={liveDialogRef}>
+            {liveDialog === "close" ? (
+              <>
+                <h2 id="live-dialog-title">Đóng trình phát?</h2>
+                <p>Chọn tiếp tục tạo giọng cho video này trong nền hoặc dừng xử lý video hiện tại.</p>
+                <div className="live-dialog-actions">
+                  <button className="secondary-button" onClick={() => setLiveDialog(null)}>Tiếp tục xem</button>
+                  <button className="secondary-button" onClick={() => void closeLive(false)}>Dừng video này</button>
+                  <button className="primary-button" onClick={() => void closeLive(true)}>Tiếp tục chạy nền</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 id="live-dialog-title">Lưu video đã lồng tiếng?</h2>
+                <p>Dubora sẽ tạo video trong thư mục outputs nếu bạn chọn lưu.</p>
+                <div className="live-dialog-actions">
+                  <button className="secondary-button" onClick={() => void chooseLiveSave(false)}>Không lưu</button>
+                  <button className="primary-button" onClick={() => void chooseLiveSave(true)}>Lưu video</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2493,7 +2875,7 @@ function UpdatePanel({ processing }: { processing: boolean }) {
     catch (error) { setStatus(`Không cài được bản cập nhật: ${String(error)}`); setBusy(false); }
   }
   return <article className="panel status-panel">
-    <div className="panel-title"><span className="number">05</span><div><h2>Cập nhật ứng dụng</h2><p>Kiểm tra và cài phiên bản mới.</p></div></div>
+    <div className="panel-title"><span className="number">06</span><div><h2>Cập nhật ứng dụng</h2><p>Kiểm tra và cài phiên bản mới.</p></div></div>
     <button className="secondary-button" onClick={() => void checkUpdate()} disabled={busy}>Kiểm tra cập nhật</button>
     {update && <button className="primary-button" onClick={() => void installUpdate()} disabled={busy || processing}>Tải và cài cập nhật</button>}
     {processing && <p className="field-hint">Đợi xử lý video xong trước khi cài cập nhật.</p>}

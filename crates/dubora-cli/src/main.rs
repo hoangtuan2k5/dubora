@@ -223,6 +223,7 @@ async fn main() -> Result<()> {
         root,
         provider,
         azure: Some(azure),
+        korva: None,
         gemini: ai_config,
         ffmpeg: FfmpegPaths::resolve(None),
     };

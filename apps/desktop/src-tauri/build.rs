@@ -8,6 +8,14 @@ fn main() {
                 path.display()
             );
         }
+        for name in ["onnxruntime.dll", "LICENSE"] {
+            let path = std::path::Path::new("resources/onnxruntime").join(name);
+            assert!(
+                path.is_file(),
+                "missing {}; run scripts/prepare-onnxruntime-windows.ps1 first",
+                path.display()
+            );
+        }
     }
     tauri_build::build()
 }

@@ -574,6 +574,19 @@ pub async fn create_dubs(
     if config.provider == Provider::Edge {
         bail!("Edge TTS is not available in the Rust MVP; use --provider azure");
     }
+    if config.provider == Provider::Korva && options.natural_mode.is_some() {
+        bail!("Natural Voice currently requires Azure Speech");
+    }
+    if progress.live_enabled() && options.natural_mode.is_some() {
+        bail!("Live playback currently requires standard voice generation");
+    }
+    if config.provider == Provider::Korva {
+        config
+            .korva
+            .as_ref()
+            .context("Missing KorvaTTS settings")?
+            .validate()?;
+    }
 
     let videos = find_targets(&config.root, target)?;
     if videos.is_empty() {
@@ -606,7 +619,8 @@ pub async fn create_dubs(
         )
         .await
         {
-            Ok(output) => outputs.push(output),
+            Ok(Some(output)) => outputs.push(output),
+            Ok(None) => {}
             Err(error) => {
                 if progress.is_cancelled() || error.to_string() == "Dub job cancelled" {
                     return Err(error);
@@ -642,21 +656,35 @@ async fn create_dub_for_video(
     options: DubOptions,
     progress: &dyn ProgressReporter,
     ffmpeg_verified: &mut bool,
-) -> Result<PathBuf> {
+) -> Result<Option<PathBuf>> {
     // Resolve the SRT before checking the output, matching the Python runner.
     let srt = find_matching_srt(&config.root, video)?;
     let output = output_path(&config.root, video, relative)?;
     let output_srt = companion_output_srt(&output);
     let label = relative.display().to_string();
     let pause_fit = pause_fit_enabled(options)?;
+    let job_dir = safe_work_path(&config.root, relative);
+    let output_identity_path = job_dir.join("output-settings.sha256");
+    let output_identity = output_settings_identity(config, options);
+    let identity_matches = match fs::read_to_string(&output_identity_path) {
+        Ok(stored) => stored.trim() == output_identity,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            config.provider == Provider::Azure
+        }
+        Err(_) => false,
+    };
 
-    if skip_allowed(options) && output_pair_is_up_to_date(&output, &output_srt, video, &srt)? {
+    if !progress.live_enabled()
+        && identity_matches
+        && skip_allowed(options)
+        && output_pair_is_up_to_date(&output, &output_srt, video, &srt)?
+    {
         progress.event(ProgressEvent::new(
             Stage::Skip,
             &label,
             format!("Skipping {label}, output video already exists and is up to date."),
         ));
-        return Ok(output);
+        return Ok(Some(output));
     }
 
     if !*ffmpeg_verified {
@@ -667,7 +695,6 @@ async fn create_dub_for_video(
         *ffmpeg_verified = true;
     }
 
-    let job_dir = safe_work_path(&config.root, relative);
     let tts_dir = job_dir.join("tts");
     let input_srt = job_dir.join("input.srt");
     let clean_srt = job_dir.join("clean_final.srt");
@@ -729,12 +756,12 @@ async fn create_dub_for_video(
         ));
     }
 
-    let azure = config
-        .azure
-        .as_ref()
-        .context("Missing AZURE_KEY. Add it to <root>/.env or export it")?;
     let mut rendered_sync_layout: Option<SyncLayout> = None;
     if let Some(mode) = options.natural_mode {
+        let azure = config
+            .azure
+            .as_ref()
+            .context("Missing AZURE_KEY. Add it to <root>/.env or export it")?;
         metrics::reset();
         let gemini = config.gemini.as_ref().context(
             "Missing GEMINI_API_KEYS. Add Gemini API keys before enabling Natural Voice",
@@ -1117,7 +1144,57 @@ async fn create_dub_for_video(
         } else {
             fs::copy(&clean_srt, &vi_srt)?;
         }
-        generate_all_tts(azure, &config.ffmpeg, &vi_srt, &tts_dir, &label, progress).await?;
+        if progress.live_enabled() {
+            progress.live_begin(video, &vi_srt, &tts_dir, &label, &config.ffmpeg)?;
+        }
+        match config.provider {
+            Provider::Azure => {
+                let azure = config
+                    .azure
+                    .as_ref()
+                    .context("Missing AZURE_KEY. Add it to <root>/.env or export it")?;
+                generate_all_tts(azure, &config.ffmpeg, &vi_srt, &tts_dir, &label, progress)
+                    .await?;
+            }
+            Provider::Korva => {
+                let korva = config.korva.as_ref().context("Missing KorvaTTS settings")?;
+                crate::tts_korva::generate_all_tts(
+                    korva,
+                    &config.root,
+                    &config.ffmpeg,
+                    &vi_srt,
+                    &tts_dir,
+                    &label,
+                    progress,
+                )
+                .await?;
+            }
+            Provider::Edge => bail!("Edge TTS is not available in the Rust MVP"),
+        }
+    }
+
+    if progress.live_enabled() {
+        progress.live_generation_done();
+        let save = loop {
+            if progress.is_cancelled() {
+                bail!("Dub job cancelled");
+            }
+            if let Some(save) = progress.live_save_decision() {
+                break save;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        if !save {
+            progress.event(ProgressEvent::new(
+                Stage::Done,
+                &label,
+                "Live playback finished without saving the video.",
+            ));
+            return Ok(None);
+        }
+    }
+    if progress.is_cancelled() {
+        bail!("Dub job cancelled");
     }
 
     let natural_render = options.natural_mode.is_some();
@@ -1169,6 +1246,9 @@ async fn create_dub_for_video(
         .await
         .with_context(|| format!("Voiceover task failed for {label_audio}"))??;
     }
+    if progress.is_cancelled() {
+        bail!("Dub job cancelled");
+    }
 
     progress.event(ProgressEvent::new(
         Stage::Video,
@@ -1199,9 +1279,13 @@ async fn create_dub_for_video(
             loudness_normalize: options.loudness_normalize,
             voiceover_eq: options.voiceover_eq,
         };
+        let staged_output = output.with_extension("pending.mp4");
+        let staged_output_srt = output_srt.with_extension("pending.srt");
+        let staged_video_for_task = staged_output.clone();
+        let staged_srt_for_task = staged_output_srt.clone();
         tokio::task::spawn_blocking(move || {
-            let staged_output = output.with_extension("pending.mp4");
-            let staged_output_srt = output_srt.with_extension("pending.srt");
+            let staged_output = staged_video_for_task;
+            let staged_output_srt = staged_srt_for_task;
             let _ = fs::remove_file(&staged_output);
             let _ = fs::remove_file(&staged_output_srt);
 
@@ -1218,10 +1302,18 @@ async fn create_dub_for_video(
                 let _ = fs::remove_file(&staged_output_srt);
                 return Err(error);
             }
-            replace_output_pair(&staged_output, &staged_output_srt, &output, &output_srt)
+            Ok::<_, anyhow::Error>(())
         })
         .await
         .with_context(|| format!("Mux task failed for {label_video}"))??;
+        if progress.is_cancelled() {
+            let _ = fs::remove_file(&staged_output);
+            let _ = fs::remove_file(&staged_output_srt);
+            bail!("Dub job cancelled");
+        }
+        fs::write(&output_identity_path, "incomplete")?;
+        replace_output_pair(&staged_output, &staged_output_srt, &output, &output_srt)?;
+        fs::write(&output_identity_path, &output_identity)?;
     }
 
     progress.event(ProgressEvent::new(
@@ -1236,7 +1328,7 @@ async fn create_dub_for_video(
                 .unwrap_or_else(|| "companion.srt".to_owned())
         ),
     ));
-    Ok(output)
+    Ok(Some(output))
 }
 
 fn replace_output_pair(
@@ -1307,6 +1399,50 @@ fn replace_output_pair(
 
 fn skip_allowed(options: DubOptions) -> bool {
     !options.force && !options.force_tts
+}
+
+fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
+    let voice = match config.provider {
+        Provider::Azure => config
+            .azure
+            .as_ref()
+            .map(|azure| format!("azure:{}:{}", azure.voice, azure.style))
+            .unwrap_or_default(),
+        Provider::Korva => config
+            .korva
+            .as_ref()
+            .map(|korva| {
+                format!(
+                    "korva:{}:{}:{}",
+                    crate::tts_korva::REVISION,
+                    korva.voice,
+                    korva.steps
+                )
+            })
+            .unwrap_or_default(),
+        Provider::Edge => "edge".to_owned(),
+    };
+    let ai = if options.translate || options.natural_mode.is_some() {
+        config
+            .gemini
+            .as_ref()
+            .map(|ai| ai.cache_identity())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let options = format!(
+        "{}:{:?}:{:?}:{}:{}:{}:{}:{}",
+        options.translate,
+        options.natural_mode,
+        options.source_timing,
+        options.pause_fit,
+        options.duck_original,
+        options.loudness_normalize,
+        options.voiceover_eq,
+        ai
+    );
+    tts_cache_key("output-settings-v1", &voice, "", &options)
 }
 
 fn require_natural_render_manifest(natural_render: bool, manifest: &Path) -> Result<()> {
@@ -1455,6 +1591,57 @@ mod tests {
 
     use super::*;
     use crate::speech_plan::NaturalMode;
+
+    #[test]
+    fn output_identity_changes_with_voice_provider_steps_and_options() {
+        let mut config = DubConfig {
+            root: PathBuf::from("test"),
+            provider: Provider::Korva,
+            azure: None,
+            korva: Some(crate::config::KorvaConfig {
+                voice: "hoang_nam".into(),
+                workers: 2,
+                steps: 16,
+                runtime_path: None,
+            }),
+            gemini: None,
+            ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
+        };
+        let initial = output_settings_identity(&config, DubOptions::default());
+        config.korva.as_mut().unwrap().workers = 4;
+        assert_eq!(
+            initial,
+            output_settings_identity(&config, DubOptions::default())
+        );
+        config.korva.as_mut().unwrap().steps = 17;
+        assert_ne!(
+            initial,
+            output_settings_identity(&config, DubOptions::default())
+        );
+        config.korva.as_mut().unwrap().steps = 16;
+        config.korva.as_mut().unwrap().voice = "khanh_vy".into();
+        assert_ne!(
+            initial,
+            output_settings_identity(&config, DubOptions::default())
+        );
+        config.provider = Provider::Azure;
+        config.azure = Some(crate::config::AzureConfig::new("key", "southeastasia").unwrap());
+        assert_ne!(
+            initial,
+            output_settings_identity(&config, DubOptions::default())
+        );
+        let azure = output_settings_identity(&config, DubOptions::default());
+        assert_ne!(
+            azure,
+            output_settings_identity(
+                &config,
+                DubOptions {
+                    duck_original: true,
+                    ..DubOptions::default()
+                }
+            )
+        );
+    }
 
     #[test]
     fn shared_natural_timing_selector_reaches_both_timing_capable_branches() -> Result<()> {

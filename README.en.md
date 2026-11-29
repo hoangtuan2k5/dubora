@@ -10,10 +10,11 @@ Create Vietnamese dubbed videos from video files and matching SRT subtitles.
 
 1. Open the link above and find **Assets**.
 2. For 64-bit Windows, download `Dubora-x64-installer-…-setup.exe` and run the installer.
-3. Open Dubora, choose a project folder, and enter your Azure Speech key in **Thiết lập**
-   (Settings). Configure an AI provider for subtitle translation or Natural Voice.
+3. Open Dubora, choose a project folder, and select Azure Speech or KorvaTTS in
+   **Thiết lập** (Settings). Azure requires a Speech key; KorvaTTS runs locally
+   without a key. Configure an AI provider for subtitle translation or Natural Voice.
 
-The installer includes FFmpeg and yt-dlp; Rust, Python, and Node.js are not required.
+The installer includes FFmpeg, yt-dlp, and ONNX Runtime; Rust, Python, and Node.js are not required.
 `Dubora-…-portable-dubora.exe` is the standalone app binary, not a complete portable
 bundle with its tools; use the installer. Build the Linux CLI from source using the
 instructions below. Azure/Gemini usage may incur charges on your API account.
@@ -32,11 +33,13 @@ The pipeline:
 2. Find the matching `.srt` file in `assets/srt/`.
 3. Clean rolling/duplicated subtitles.
 4. Treat cleaned subtitles as Vietnamese by default.
-5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest.
+5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest by default, or KorvaTTS on desktop.
 6. Build final MP4 with Vietnamese audio only.
 7. Write a companion Vietnamese SRT beside the MP4 with the same basename for player auto-loading.
    Natural Voice groups complete sentences and times them to rendered speech; the legacy pipeline
    copies the cleaned Vietnamese SRT.
+
+See [KorvaTTS and live playback](docs/korvatts-live.md) for setup and playback behavior.
 
 The Rust implementation ships one shared pipeline through:
 
@@ -245,11 +248,12 @@ playlist entries.
 
 Workflow: `.github/workflows/build-windows.yml` (runs on `windows-latest`).
 Pushes to `main` that match the workflow's path filters build both `x64` and `x86`
-targets. The release job reads the latest numbered section of `CHANGELOG.md` and
-creates `v<version>` with NSIS installers and portable `.exe` files when that tag
-does not already have a release. Build assets are staged in a draft first and
-published only after the reviewed third-party source archive and checksum pass
-verification as described in [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+targets. A pushed tag with a GitHub-verified signature triggers the release job,
+which checks that the tag points to the build commit, reads the version from
+`CHANGELOG.md` and Vietnamese notes from `docs/releases/`, and publishes NSIS
+installers and portable `.exe` files. Build assets are staged in a draft first and
+published with upstream source references; see [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+for source verification status.
 Existing drafts are updated on a rerun. Manual workflow runs upload artifacts
 but do not create a release. Temporary artifacts are kept for three days;
 release attachments remain available.
