@@ -1217,7 +1217,11 @@ async fn translate_batch(
 }
 
 fn parse_translation_response(batch: &[SrtSegment], text: &str) -> Result<Vec<SrtSegment>> {
-    let output: Output = serde_json::from_str(&text).context("AI did not return subtitle JSON")?;
+    let mut response: serde_json::Value =
+        serde_json::from_str(text).context("AI did not return subtitle JSON")?;
+    unwrap_schema_shaped_output(&mut response, "segments");
+    let output: Output =
+        serde_json::from_value(response).context("AI did not return subtitle JSON")?;
     let mut by_index = std::collections::HashMap::new();
     for segment in output.segments {
         if by_index
@@ -1510,10 +1514,23 @@ fn parse_plan_response(
         .collect()
 }
 
+// Some models return data inside the schema's `properties` object.
+fn unwrap_schema_shaped_output(response: &mut serde_json::Value, field: &str) {
+    if response.get(field).is_none()
+        && response["required"]
+            .as_array()
+            .is_some_and(|required| required.iter().any(|value| value.as_str() == Some(field)))
+        && response["properties"][field].is_array()
+    {
+        *response = response["properties"].clone();
+    }
+}
+
 /// Structured output schemas require arrays, but a few Gemini transport paths have historically
 /// serialized an unused array as JSON null. Normalize only null/missing compatibility fields; a
 /// wrong scalar type remains an actionable provider error.
 fn normalize_plan_arrays(response: &mut serde_json::Value) {
+    unwrap_schema_shaped_output(response, "plans");
     let Some(plans) = response
         .get_mut("plans")
         .and_then(serde_json::Value::as_array_mut)
@@ -1577,7 +1594,9 @@ async fn request_model_output(
     let (endpoint, request_bytes, openai) = if let Some(base) = &keys.openai_base_url {
         let schema = &body["response_format"]["schema"];
         let instruction = format!(
-            "{}\nReturn only a JSON object matching this schema: {}",
+            "{}\nReturn only the data object matching this schema, not the schema itself. \
+             Use the schema's required fields as top-level keys; do not return top-level \
+             'properties', 'required', or 'type'. Response schema: {}",
             body["system_instruction"]
                 .as_str()
                 .context("Missing system instruction")?,
@@ -2300,6 +2319,37 @@ mod long_job_tests {
         ]})
         .to_string();
         assert!(parse_plan_response(&input, &input, &duplicate_plans, false, &[], None).is_err());
+    }
+
+    #[test]
+    fn accepts_schema_shaped_data_but_not_a_schema_or_duplicate_indexes() {
+        let input = vec![SrtSegment {
+            index: 1,
+            start: "00:00:00,000".to_owned(),
+            end: "00:00:04,000".to_owned(),
+            text: "Hello.".to_owned(),
+        }];
+        let wrapped = r#"{"properties":{"segments":[{"index":1,"text":"Xin chào."}]},"required":["segments"]}"#;
+        assert_eq!(
+            parse_translation_response(&input, wrapped).unwrap()[0].text,
+            "Xin chào."
+        );
+        let schema = r#"{"properties":{"segments":{"type":"array"}},"required":["segments"]}"#;
+        assert!(parse_translation_response(&input, schema).is_err());
+        let duplicates = r#"{"properties":{"segments":[{"index":1,"text":"a"},{"index":1,"text":"b"}]},"required":["segments"]}"#;
+        assert!(parse_translation_response(&input, duplicates).is_err());
+
+        let wrapped_plan = serde_json::json!({
+            "properties": {"plans": [SpeechPlan::plain(1, "Hello.", 4000)]},
+            "required": ["plans"], "type": "object"
+        })
+        .to_string();
+        assert_eq!(
+            parse_plan_response(&input, &input, &wrapped_plan, false, &[], None)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

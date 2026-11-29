@@ -127,7 +127,8 @@ async fn translation_recovers_from_small_model_output_and_builds_video() -> Resu
                 })
                 .collect::<Vec<_>>();
             let finish = if segments.len() > 1 { "length" } else { "stop" };
-            let response = serde_json::json!({"choices":[{"finish_reason":finish,"message":{"content":serde_json::json!({"segments":translated}).to_string()}}]}).to_string();
+            let output = serde_json::json!({"properties": {"segments": translated}, "required": ["segments"]});
+            let response = serde_json::json!({"choices":[{"finish_reason":finish,"message":{"content":output.to_string()}}]}).to_string();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
