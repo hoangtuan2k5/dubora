@@ -11,6 +11,17 @@ heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-11-29
+
+### Changed
+
+- Organize desktop settings into four sections under the existing navigation.
+- Preload upcoming speech clips to reduce pauses during live playback.
+
+### Fixed
+
+- Support FFmpeg versions that replace the filter_complex_script option.
+
 ## [2.0.0] - 2026-11-29
 
 ### Added
