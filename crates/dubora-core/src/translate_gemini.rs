@@ -1,4 +1,5 @@
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(test)]
@@ -63,6 +64,15 @@ impl Drop for TestGeminiResponderGuard {
 }
 const TRANSLATE_BATCH_SIZE: usize = 200;
 const TRANSLATE_FALLBACK_BATCH_SIZE: usize = 20;
+
+#[derive(Debug)]
+struct SmallerBatch;
+
+impl std::fmt::Display for SmallerBatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AI output did not fit or match the requested batch")
+    }
+}
 // Smaller batches keep rolling-caption context local enough for the model to respect the
 // fixed index map and per-segment character budget.  This is still one planning pass; only the
 // payload is partitioned.
@@ -194,7 +204,6 @@ pub async fn translate_srt(keys: &GeminiConfig, input: &Path, output: &Path) -> 
         bail!("At least one AI API key is required");
     }
     let client = reqwest::Client::new();
-    let mut translated = Vec::with_capacity(source.len());
     let context = tts_cache_key(
         "gemini-translation-batches-v1",
         &keys.cache_identity(),
@@ -202,47 +211,102 @@ pub async fn translate_srt(keys: &GeminiConfig, input: &Path, output: &Path) -> 
         &fs::read_to_string(input)?,
     );
 
-    for batch in source.chunks(TRANSLATE_BATCH_SIZE) {
-        let fallback = input
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(".gemini-batches")
-            .join(format!("{context}-{}.fallback", batch[0].index));
-        let attempt = if fallback.is_file() {
-            Err(anyhow::anyhow!("Resume small translation batches"))
-        } else {
-            translate_batch(&client, keys, batch, input, &context).await
-        };
-        let result = match attempt {
-            Ok(result) => result,
-            Err(batch_error)
-                if batch.len() > TRANSLATE_FALLBACK_BATCH_SIZE
-                    && batch_error.downcast_ref::<reqwest::Error>().is_none() =>
-            {
-                // A large structured response can occasionally omit one index. Retry only the
-                // affected batch in smaller deterministic chunks; successful batches are never
-                // replayed and the normal path remains one request for up to 200 cues.
-                fs::create_dir_all(fallback.parent().unwrap())?;
-                fs::write(&fallback, b"small batches\n")?;
-                let mut recovered = Vec::with_capacity(batch.len());
-                for chunk in batch.chunks(TRANSLATE_FALLBACK_BATCH_SIZE) {
-                    recovered.extend(
-                        translate_batch(&client, keys, chunk, input, &context)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "AI translation batch failed after large-batch fallback: {batch_error:#}"
-                                )
-                            })?,
-                    );
-                }
-                recovered
-            }
-            Err(error) => return Err(error),
-        };
-        translated.extend(result);
-    }
+    let client_ref = &client;
+    let context_ref = &context;
+    let translated = adaptive_batches(
+        &source,
+        TRANSLATE_BATCH_SIZE,
+        TRANSLATE_FALLBACK_BATCH_SIZE,
+        input,
+        &context,
+        move |batch: Vec<SrtSegment>, cache_only| async move {
+            translate_batch(client_ref, keys, &batch, input, context_ref, cache_only).await
+        },
+    )
+    .await?;
     write_srt(output, &translated)
+}
+
+async fn adaptive_batches<T, F, Fut>(
+    source: &[SrtSegment],
+    initial_size: usize,
+    fallback_size: usize,
+    input: &Path,
+    context: &str,
+    mut request: F,
+) -> Result<Vec<T>>
+where
+    F: FnMut(Vec<SrtSegment>, bool) -> Fut + Send,
+    Fut: Future<Output = Result<Option<Vec<T>>>> + Send,
+    T: Send,
+{
+    let cache = input
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(".gemini-batches");
+    let mut output = Vec::with_capacity(source.len());
+    let mut learned_size = initial_size;
+    for root in source.chunks(initial_size) {
+        let fallback = cache.join(format!("{context}-{}.fallback", root[0].index));
+        let mut pending: Vec<&[SrtSegment]> = if fallback.is_file() {
+            learned_size = learned_size.min(fallback_size);
+            root.chunks(fallback_size).rev().collect()
+        } else {
+            vec![root]
+        };
+        while let Some(batch) = pending.pop() {
+            let split = cache.join(format!(
+                "{context}-{}-{}.split",
+                batch[0].index,
+                batch.len()
+            ));
+            if batch.len() > 1 && split.is_file() {
+                let middle = batch.len() / 2;
+                learned_size = learned_size.min(batch.len() - middle);
+                pending.push(&batch[middle..]);
+                pending.push(&batch[..middle]);
+                continue;
+            }
+            if batch.len() > learned_size {
+                if let Some(value) = request(batch.to_vec(), true).await? {
+                    output.extend(value);
+                    continue;
+                }
+            } else {
+                match request(batch.to_vec(), false).await {
+                    Ok(Some(value)) => {
+                        output.extend(value);
+                        continue;
+                    }
+                    Ok(None) => bail!("AI batch request produced no result"),
+                    Err(error)
+                        if error.downcast_ref::<SmallerBatch>().is_some() && batch.len() > 1 => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| {
+                            format!(
+                                "AI batch failed starting at subtitle {} ({} segments)",
+                                batch[0].index,
+                                batch.len()
+                            )
+                        });
+                    }
+                }
+            }
+            fs::create_dir_all(&cache)?;
+            if batch.len() > fallback_size {
+                learned_size = learned_size.min(fallback_size);
+                fs::write(&fallback, b"small batches\n")?;
+                pending.extend(batch.chunks(fallback_size).rev());
+            } else {
+                fs::write(&split, b"split batch\n")?;
+                let middle = batch.len() / 2;
+                learned_size = learned_size.min(batch.len() - middle);
+                pending.push(&batch[middle..]);
+                pending.push(&batch[..middle]);
+            }
+        }
+    }
+    Ok(output)
 }
 
 /// Ask Gemini for bounded performance plans without allowing it to produce SSML.
@@ -290,7 +354,6 @@ pub(crate) async fn create_speech_plans_for_voice(
     }
 
     let client = reqwest::Client::new();
-    let mut plans = Vec::with_capacity(source.len());
     let allowed_styles = &voice.styles;
     let context = tts_cache_key(
         "gemini-plan-batches-v1",
@@ -302,24 +365,34 @@ pub(crate) async fn create_speech_plans_for_voice(
             serde_json::to_string(&timeline)?
         ),
     );
-    for batch in source.chunks(PLAN_BATCH_SIZE) {
-        plans.extend(
+    let client_ref = &client;
+    let source_ref = &source;
+    let context_ref = &context;
+    let plans = adaptive_batches(
+        &source,
+        PLAN_BATCH_SIZE,
+        PLAN_BATCH_SIZE / 2,
+        input,
+        &context,
+        move |batch: Vec<SrtSegment>, cache_only| async move {
             plan_batch(
-                &client,
+                client_ref,
                 keys,
-                &source,
-                batch,
+                source_ref,
+                &batch,
                 translate,
                 mode,
                 allowed_styles,
                 timeline,
                 calibrated_chars_per_second,
                 input,
-                &context,
+                context_ref,
+                cache_only,
             )
-            .await?,
-        );
-    }
+            .await
+        },
+    )
+    .await?;
     let mut document = SpeechPlanDocument::new(plans);
     if let Some(timeline) = timeline {
         document.review_required = document.plans.iter().any(|plan| {
@@ -1096,7 +1169,8 @@ async fn translate_batch(
     batch: &[SrtSegment],
     input_path: &Path,
     context: &str,
-) -> Result<Vec<SrtSegment>> {
+    cache_only: bool,
+) -> Result<Option<Vec<SrtSegment>>> {
     let segments = batch
         .iter()
         .map(|segment| InputSegment {
@@ -1136,18 +1210,26 @@ async fn translate_batch(
         body,
         GeminiRequestKind::Translation,
         &cache_path,
-        |text| parse_translation_response(batch, text),
+        cache_only,
+        |text| parse_translation_response(batch, text).context(SmallerBatch),
     )
     .await
 }
 
 fn parse_translation_response(batch: &[SrtSegment], text: &str) -> Result<Vec<SrtSegment>> {
     let output: Output = serde_json::from_str(&text).context("AI did not return subtitle JSON")?;
-    let mut by_index = output
-        .segments
-        .into_iter()
-        .map(|segment| (segment.index, segment.text.trim().to_owned()))
-        .collect::<std::collections::HashMap<_, _>>();
+    let mut by_index = std::collections::HashMap::new();
+    for segment in output.segments {
+        if by_index
+            .insert(segment.index, segment.text.trim().to_owned())
+            .is_some()
+        {
+            bail!("AI returned duplicate subtitle {}", segment.index);
+        }
+    }
+    if by_index.len() != batch.len() {
+        bail!("AI returned an unexpected number of subtitles");
+    }
     batch
         .iter()
         .map(|segment| {
@@ -1177,7 +1259,8 @@ async fn plan_batch(
     calibrated_chars_per_second: Option<f64>,
     input_path: &Path,
     context: &str,
-) -> Result<Vec<SpeechPlan>> {
+    cache_only: bool,
+) -> Result<Option<Vec<SpeechPlan>>> {
     let input = batch
         .iter()
         .map(|segment| {
@@ -1292,7 +1375,11 @@ async fn plan_batch(
         body,
         GeminiRequestKind::Planning,
         &cache_path,
-        |text| parse_plan_response(source, batch, text, translate, allowed_styles, timeline),
+        cache_only,
+        |text| {
+            parse_plan_response(source, batch, text, translate, allowed_styles, timeline)
+                .context(SmallerBatch)
+        },
     )
     .await
 }
@@ -1312,20 +1399,24 @@ async fn cached_batch<T>(
     body: serde_json::Value,
     kind: GeminiRequestKind,
     path: &Path,
+    cache_only: bool,
     parse: impl Fn(&str) -> Result<T>,
-) -> Result<T> {
+) -> Result<Option<T>> {
     if let Ok(text) = fs::read_to_string(path)
         && let Ok(value) = parse(&text)
     {
         record_gemini_cache_hit();
-        return Ok(value);
+        return Ok(Some(value));
+    }
+    if cache_only {
+        return Ok(None);
     }
     let text = request_model_output(client, keys, body, kind).await?;
     let value = parse(&text)?;
     fs::create_dir_all(path.parent().context("Batch cache has no parent")?)?;
     fs::write(path, text)
         .with_context(|| format!("Failed to checkpoint AI batch {}", path.display()))?;
-    Ok(value)
+    Ok(Some(value))
 }
 
 fn parse_plan_response(
@@ -1341,11 +1432,13 @@ fn parse_plan_response(
     normalize_plan_arrays(&mut response);
     let output: PlanOutput =
         serde_json::from_value(response).context("AI did not return speech plan JSON")?;
-    let mut by_index = output
-        .plans
-        .into_iter()
-        .map(|plan| (plan.index, plan))
-        .collect::<std::collections::HashMap<_, _>>();
+    let mut by_index = std::collections::HashMap::new();
+    for plan in output.plans {
+        let index = plan.index;
+        if by_index.insert(index, plan).is_some() {
+            bail!("AI returned duplicate speech plan {index}");
+        }
+    }
     if by_index.len() != batch.len() {
         bail!("AI returned duplicate or unexpected speech plans");
     }
@@ -1496,7 +1589,8 @@ async fn request_model_output(
                 {"role": "system", "content": instruction},
                 {"role": "user", "content": body["input"]}
             ],
-            "response_format": {"type": "json_object"}
+            "response_format": {"type": "json_object"},
+            "stream": false
         });
         (
             format!("{base}/chat/completions"),
@@ -1510,6 +1604,12 @@ async fn request_model_output(
     let payload = send_model_request(client, key, &request_bytes, &endpoint, openai).await?;
     if openai {
         let choice = &payload["choices"][0];
+        if choice["finish_reason"].as_str() == Some("length") {
+            return Err(
+                anyhow::anyhow!("AI completion was truncated (finish_reason=length)")
+                    .context(SmallerBatch),
+            );
+        }
         if choice["finish_reason"].as_str() != Some("stop") {
             bail!(
                 "AI completion did not finish normally: {}",
@@ -1557,7 +1657,9 @@ async fn send_model_request(
     for attempt in 0..GEMINI_ATTEMPTS {
         let request = client.post(endpoint);
         let request = if openai {
-            request.bearer_auth(key)
+            request
+                .bearer_auth(key)
+                .header(reqwest::header::ACCEPT, "application/json")
         } else {
             request.header("x-goog-api-key", key)
         };
@@ -1607,12 +1709,22 @@ async fn send_model_request(
             tokio::time::sleep(delay).await;
             continue;
         }
+        let context_limit = status.as_u16() == 400
+            && serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|value| {
+                value["error"]["code"] == "context_length_exceeded"
+                    || value["error"]["type"] == "context_length_exceeded"
+            });
         let message = format!(
             "AI request failed with {status}: {}",
             body.replace(key, "<redacted>")
         );
         if let Some(error) = http_error {
-            return Err(error).context(message);
+            let error = anyhow::Error::new(error).context(message);
+            return Err(if context_limit {
+                error.context(SmallerBatch)
+            } else {
+                error
+            });
         }
         bail!(message);
     }
@@ -1664,7 +1776,7 @@ mod long_job_tests {
         let base = format!("http://{}/v1", listener.local_addr()?);
         let worker = std::thread::spawn(move || -> Result<Vec<serde_json::Value>> {
             let mut received = Vec::new();
-            for _ in 0..6 {
+            for _ in 0..8 {
                 let (mut stream, _) = listener.accept()?;
                 stream.set_read_timeout(Some(Duration::from_secs(5)))?;
                 let mut header = Vec::new();
@@ -1680,6 +1792,11 @@ mod long_job_tests {
                         .to_ascii_lowercase()
                         .contains("authorization: bearer router-key")
                 );
+                assert!(
+                    header
+                        .to_ascii_lowercase()
+                        .contains("accept: application/json")
+                );
                 let length: usize = header
                     .lines()
                     .find_map(|line| {
@@ -1692,6 +1809,7 @@ mod long_job_tests {
                 stream.read_exact(&mut body)?;
                 let request: serde_json::Value = serde_json::from_slice(&body)?;
                 assert_eq!(request["response_format"]["type"], "json_object");
+                assert_eq!(request["stream"], false);
                 assert!(
                     request["messages"][0]["content"]
                         .as_str()
@@ -1715,12 +1833,15 @@ mod long_job_tests {
                     }
                     task => panic!("Unexpected task {task}"),
                 };
-                let finish = if request["model"] == "router/truncated" {
-                    "length"
-                } else {
-                    "stop"
+                let finish = match request["model"].as_str() {
+                    Some("router/truncated") => "length",
+                    Some("router/filtered") => "content_filter",
+                    _ => "stop",
                 };
-                let response = serde_json::json!({"choices":[{"finish_reason":finish,"message":{"content":output.to_string()}}]}).to_string();
+                let mut response = serde_json::json!({"choices":[{"finish_reason":finish,"message":{"content":output.to_string()}}]}).to_string();
+                if request["model"] == "router/bad-envelope" {
+                    response.push_str("data: [DONE]\n\n");
+                }
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1780,16 +1901,37 @@ mod long_job_tests {
             "input": "{\"task\":\"translateSubtitles\"}",
             "response_format": {"schema": {"type": "object"}}
         });
-        assert!(
-            request_model_output(
-                &reqwest::Client::new(),
-                &truncated,
-                body,
-                GeminiRequestKind::Translation
-            )
-            .await
-            .is_err()
-        );
+        let error = request_model_output(
+            &reqwest::Client::new(),
+            &truncated,
+            body.clone(),
+            GeminiRequestKind::Translation,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.downcast_ref::<SmallerBatch>().is_some());
+        let filtered = GeminiConfig::openai_compatible(&base, "router/filtered", "router-key")?;
+        let error = request_model_output(
+            &reqwest::Client::new(),
+            &filtered,
+            body.clone(),
+            GeminiRequestKind::Translation,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.downcast_ref::<SmallerBatch>().is_none());
+        let bad_envelope =
+            GeminiConfig::openai_compatible(&base, "router/bad-envelope", "router-key")?;
+        let error = request_model_output(
+            &reqwest::Client::new(),
+            &bad_envelope,
+            body,
+            GeminiRequestKind::Translation,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("Invalid AI JSON response: trailing characters"));
+        assert!(error.downcast_ref::<SmallerBatch>().is_none());
         let received = worker.join().unwrap()?;
         assert_eq!(
             received
@@ -1802,7 +1944,9 @@ mod long_job_tests {
                 "router/model-b",
                 "router/model-b",
                 "router/model-b",
-                "router/truncated"
+                "router/truncated",
+                "router/filtered",
+                "router/bad-envelope"
             ]
         );
         fs::remove_dir_all(dir)?;
@@ -2001,6 +2145,234 @@ mod long_job_tests {
             "changed source invalidates all batches"
         );
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn translation_splits_small_batches_and_resumes_without_repeating_successes() -> Result<()>
+    {
+        let _lock = TEST_PROVIDER_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "dubora-adaptive-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+        let input = dir.join("input.srt");
+        let output = dir.join("translated.srt");
+        let source = (0..25)
+            .map(|i| SrtSegment {
+                index: i + 1,
+                start: crate::srt::format_srt_timestamp_ms(i as u32 * 6000),
+                end: crate::srt::format_srt_timestamp_ms((i as u32 + 1) * 6000),
+                text: format!("Lesson number {}.", i + 1),
+            })
+            .collect::<Vec<_>>();
+        write_srt(&input, &source)?;
+        fs::write(&output, "previous output")?;
+        let history = Arc::new(Mutex::new(Vec::<(usize, usize)>::new()));
+        let seen = Arc::clone(&history);
+        let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail = Arc::clone(&failed_once);
+        let _provider = install_test_gemini_responder(Box::new(move |body, _| {
+            let input: serde_json::Value = serde_json::from_str(body["input"].as_str().unwrap())?;
+            let segments = input["segments"].as_array().unwrap();
+            let first = segments[0]["index"].as_u64().unwrap() as usize;
+            seen.lock().unwrap().push((first, segments.len()));
+            if segments.len() > 3 {
+                return Err(anyhow::anyhow!("simulated output limit").context(SmallerBatch));
+            }
+            if first == 11 && !fail.swap(true, Ordering::SeqCst) {
+                bail!("simulated unrelated provider error");
+            }
+            let segments = segments.iter().map(|segment| {
+                serde_json::json!({"index": segment["index"], "text": "Bài học kỹ thuật."})
+            }).collect::<Vec<_>>();
+            Ok(serde_json::json!({"segments": segments}).to_string())
+        }));
+        let keys = GeminiConfig::new(vec!["fake-key".to_owned()])?;
+        assert!(translate_srt(&keys, &input, &output).await.is_err());
+        assert_eq!(fs::read_to_string(&output)?, "previous output");
+        let first_attempt_calls = history.lock().unwrap().len();
+        translate_srt(&keys, &input, &output).await?;
+        assert!(
+            history.lock().unwrap()[first_attempt_calls..]
+                .iter()
+                .all(|(first, _)| *first >= 11)
+        );
+        assert!(
+            history
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(first, _)| *first >= 21)
+                .all(|(_, size)| *size <= 3)
+        );
+        let translated = parse_srt(&output)?;
+        assert_eq!(translated.len(), source.len());
+        for (actual, original) in translated.iter().zip(&source) {
+            assert_eq!(
+                (actual.index, &actual.start, &actual.end),
+                (original.index, &original.start, &original.end)
+            );
+        }
+        let completed_calls = history.lock().unwrap().len();
+        translate_srt(&keys, &input, &output).await?;
+        assert_eq!(history.lock().unwrap().len(), completed_calls);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn planning_splits_batches_when_the_response_omits_plans() -> Result<()> {
+        let _lock = TEST_PROVIDER_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "dubora-adaptive-plan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+        let input = dir.join("input.srt");
+        let source = (0..10)
+            .map(|i| SrtSegment {
+                index: i + 1,
+                start: crate::srt::format_srt_timestamp_ms(i as u32 * 6000),
+                end: crate::srt::format_srt_timestamp_ms((i as u32 + 1) * 6000),
+                text: format!("Lesson number {}.", i + 1),
+            })
+            .collect::<Vec<_>>();
+        write_srt(&input, &source)?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let _provider = install_test_gemini_responder(Box::new(move |body, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let input: serde_json::Value = serde_json::from_str(body["input"].as_str().unwrap())?;
+            let segments = input["segments"].as_array().unwrap();
+            if segments.len() > 3 {
+                return Ok("{\"plans\":[]}".to_owned());
+            }
+            let plans = segments
+                .iter()
+                .map(|segment| {
+                    SpeechPlan::plain(
+                        segment["index"].as_u64().unwrap() as usize,
+                        segment["text"].as_str().unwrap(),
+                        6000,
+                    )
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({"plans": plans}).to_string())
+        }));
+        let keys = GeminiConfig::new(vec!["fake-key".to_owned()])?;
+        let result =
+            create_speech_plans(&keys, &input, false, NaturalMode::Balanced, &[], None, None)
+                .await?;
+        assert_eq!(result.plans.len(), source.len());
+        assert!(calls.load(Ordering::SeqCst) > 1);
+        let completed_calls = calls.load(Ordering::SeqCst);
+        create_speech_plans(&keys, &input, false, NaturalMode::Balanced, &[], None, None).await?;
+        assert_eq!(calls.load(Ordering::SeqCst), completed_calls);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn translation_rejects_duplicate_and_unexpected_indexes() {
+        let segment = |index| SrtSegment {
+            index,
+            start: "00:00:00,000".to_owned(),
+            end: "00:00:01,000".to_owned(),
+            text: "original".to_owned(),
+        };
+        let input = vec![segment(1), segment(2)];
+        let duplicate = r#"{"segments":[{"index":1,"text":"a"},{"index":1,"text":"b"},{"index":2,"text":"c"}]}"#;
+        let extra = r#"{"segments":[{"index":1,"text":"a"},{"index":2,"text":"b"},{"index":3,"text":"c"}]}"#;
+        assert!(parse_translation_response(&input, duplicate).is_err());
+        assert!(parse_translation_response(&input, extra).is_err());
+        let duplicate_plans = serde_json::json!({"plans": [
+            SpeechPlan::plain(1, "first", 1000),
+            SpeechPlan::plain(1, "duplicate", 1000),
+            SpeechPlan::plain(2, "second", 1000),
+        ]})
+        .to_string();
+        assert!(parse_plan_response(&input, &input, &duplicate_plans, false, &[], None).is_err());
+    }
+
+    #[tokio::test]
+    async fn adaptive_batch_stops_when_one_segment_exceeds_the_limit() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "dubora-adaptive-minimum-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+        let source = (1..=4)
+            .map(|index| SrtSegment {
+                index,
+                start: "00:00:00,000".to_owned(),
+                end: "00:00:01,000".to_owned(),
+                text: "A long subtitle".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sizes);
+        let result: Result<Vec<SrtSegment>> = adaptive_batches(
+            &source,
+            4,
+            2,
+            &dir.join("input.srt"),
+            "minimum",
+            move |batch: Vec<SrtSegment>, cache_only| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    if cache_only {
+                        return Ok(None);
+                    }
+                    seen.lock().unwrap().push(batch.len());
+                    Err(anyhow::anyhow!("output limit").context(SmallerBatch))
+                }
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(*sizes.lock().unwrap(), [4, 2, 1]);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn context_length_error_can_trigger_a_smaller_batch() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let worker = std::thread::spawn(move || -> Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let mut header = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !header.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte)?;
+                header.push(byte[0]);
+            }
+            let body = r#"{"error":{"code":"context_length_exceeded"}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )?;
+            Ok(())
+        });
+        let error = send_model_request(&reqwest::Client::new(), "fake-key", b"", &endpoint, true)
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<SmallerBatch>().is_some());
+        assert!(error.downcast_ref::<reqwest::Error>().is_some());
+        worker.join().unwrap()?;
         Ok(())
     }
 

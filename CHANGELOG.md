@@ -27,6 +27,9 @@ heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
 ### Fixed
 
 - Bundle matching FFmpeg and yt-dlp architectures in Windows x86 installers.
+- Request non-streaming JSON explicitly from OpenAI-compatible providers.
+- Reduce subtitle translation and speech-planning batches when output is truncated or incomplete, preserving completed work.
+- Reject duplicate or unexpected subtitle indexes in AI responses.
 
 ## [1.0.0] - 2026-11-28
 
