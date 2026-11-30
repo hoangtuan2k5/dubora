@@ -61,6 +61,22 @@ mod tests {
                 .all(|chunk| chunk.split_whitespace().count() <= 12)
         );
     }
+
+    #[test]
+    fn concurrent_downloads_do_not_remove_a_verified_asset() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("asset");
+        let mut first = tempfile::NamedTempFile::new_in(directory.path())?;
+        let mut second = tempfile::NamedTempFile::new_in(directory.path())?;
+        assert_ne!(first.path(), second.path());
+        first.write_all(b"model")?;
+        second.write_all(b"model")?;
+        let expected = format!("{:x}", Sha256::digest(b"model"));
+        install_verified(first, &target, &expected)?;
+        install_verified(second, &target, &expected)?;
+        assert_eq!(fs::read(target)?, b"model");
+        Ok(())
+    }
 }
 
 use crate::{
@@ -151,6 +167,19 @@ fn file_hash(path: &Path) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+fn install_verified(temporary: tempfile::NamedTempFile, path: &Path, expected: &str) -> Result<()> {
+    if file_hash(path).is_ok_and(|hash| hash == expected) {
+        return Ok(());
+    }
+    match temporary.persist(path) {
+        Ok(_) => Ok(()),
+        Err(error) if file_hash(path).is_ok_and(|hash| hash == expected) => {
+            drop(error);
+            Ok(())
+        }
+        Err(error) => Err(error.error.into()),
+    }
+}
 async fn ensure_assets(
     root: &Path,
     video: &str,
@@ -182,7 +211,7 @@ async fn ensure_assets(
             video,
             format!("Downloading VieNeu Nano: {name}"),
         ));
-        let temporary = path.with_extension("download");
+        let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
         let url = if url.is_empty() {
             format!("{MODEL_BASE}{name}")
         } else {
@@ -200,7 +229,6 @@ async fn ensure_assets(
                 }
             };
             let mut stream = response.bytes_stream();
-            let mut file = File::create(&temporary)?;
             let mut hash = Sha256::new();
             let mut size = 0usize;
             loop {
@@ -216,23 +244,17 @@ async fn ensure_assets(
                     bail!("VieNeu model file too large");
                 }
                 hash.update(&chunk);
-                file.write_all(&chunk)?;
+                temporary.write_all(&chunk)?;
             }
-            drop(file);
+            temporary.flush()?;
             if format!("{:x}", hash.finalize()) != expected {
                 bail!("VieNeu asset checksum mismatch: {name}");
             }
             Ok::<_, anyhow::Error>(())
         }
         .await;
-        if let Err(e) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(e);
-        }
-        if path.exists() {
-            fs::remove_file(&path)?;
-        }
-        fs::rename(&temporary, &path)?;
+        result?;
+        install_verified(temporary, &path, expected)?;
     }
     Ok(dir)
 }
@@ -257,7 +279,8 @@ fn synthesize(
     config: &VieNeuConfig,
     text: &str,
 ) -> Result<Vec<f32>> {
-    let chunks = split_text(text);
+    let normalized = phonemizer.normalize(text)?;
+    let chunks = split_text(&normalized);
     if chunks.is_empty() {
         bail!("Empty VieNeu text");
     }

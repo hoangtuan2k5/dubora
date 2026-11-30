@@ -1,5 +1,10 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        assert_eq!(
+            std::env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+            Ok("x86_64"),
+            "Windows builds require target x86_64-pc-windows-msvc"
+        );
         for name in ["ffmpeg.exe", "ffprobe.exe", "LICENSE", "README.txt"] {
             let path = std::path::Path::new("resources/ffmpeg").join(name);
             assert!(

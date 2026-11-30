@@ -16,6 +16,7 @@ ndarray-npy = "0.11"
 libloading = "0.8"
 rand = "0.8"
 rand_distr = "0.4"
+tempfile = "3"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 regex.workspace = true
 reqwest = { workspace = true, features = ["stream"] }

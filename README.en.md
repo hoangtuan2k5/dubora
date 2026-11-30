@@ -277,9 +277,10 @@ binaries when present.
 .\scripts\prepare-ytdlp-windows.ps1
 .\scripts\prepare-onnxruntime-windows.ps1
 .\scripts\prepare-sea-g2p-windows.ps1
+rustup target add x86_64-pc-windows-msvc
 cd apps\desktop
 npm install
-npm run tauri build
+npm run tauri build -- --target x86_64-pc-windows-msvc
 ```
 
 The preparation script downloads the pinned Gyan FFmpeg 8.1.2 essentials build,

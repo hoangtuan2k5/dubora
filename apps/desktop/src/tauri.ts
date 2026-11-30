@@ -162,7 +162,7 @@ export const api = {
   listVoices: (azureKey: string, azureRegion: string) =>
     invoke<AzureVoice[]>("list_voices", { request: { azureKey, azureRegion } }),
   defaultAzureVoice: () => invoke<string>("default_azure_voice"),
-  previewVieneu: (root: string, voice: string, steps: number) => invoke<string>("preview_vieneu", { root, voice, steps }),
+  previewVieneu: (root: string, voice: string, steps: number) => invoke<number[]>("preview_vieneu", { root, voice, steps }),
   startDub: (
     root: string,
     expectedConfig: AppConfig,

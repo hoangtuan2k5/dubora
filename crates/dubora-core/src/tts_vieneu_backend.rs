@@ -54,20 +54,26 @@ impl Phonemizer {
         }
         Ok(Self { lib, handle })
     }
-    pub fn phonemize(&self, text: &str) -> Result<String> {
+    fn transform(&self, text: &str, symbol: &[u8], punctuation: c_int) -> Result<String> {
         let input = CString::new(text)?;
         let run: libloading::Symbol<
             unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> *mut c_char,
-        > = unsafe { self.lib.get(b"sea_g2p_phonemize\0")? };
+        > = unsafe { self.lib.get(symbol)? };
         let free: libloading::Symbol<unsafe extern "C" fn(*mut c_char)> =
             unsafe { self.lib.get(b"sea_g2p_string_free\0")? };
-        let ptr = unsafe { run(self.handle, input.as_ptr(), 1) };
+        let ptr = unsafe { run(self.handle, input.as_ptr(), punctuation) };
         if ptr.is_null() {
             bail!("SEA-G2P failed to phonemize text");
         }
         let result = unsafe { CStr::from_ptr(ptr) }.to_str().map(str::to_owned);
         unsafe { free(ptr) };
         Ok(result?)
+    }
+    pub fn normalize(&self, text: &str) -> Result<String> {
+        self.transform(text, b"sea_g2p_normalize\0", 0)
+    }
+    pub fn phonemize(&self, text: &str) -> Result<String> {
+        self.transform(text, b"sea_g2p_phonemize\0", 1)
     }
 }
 impl Drop for Phonemizer {
@@ -256,6 +262,9 @@ mod tests {
             Path::new(&std::env::var("VIENEU_G2P")?),
             Path::new(&std::env::var("VIENEU_DICT")?),
         )?;
+        let normalized =
+            phonemizer.normalize("Số lượng mà chúng ta cần chuẩn bị cho lớp là 1 000 bản.")?;
+        assert!(normalized.contains("một nghìn"), "{normalized}");
         let phones =
             phonemizer.phonemize("Xin chào các bạn. Chúng ta dùng Spring Boot và REST API.")?;
         let mut engine = NanoEngine::load(

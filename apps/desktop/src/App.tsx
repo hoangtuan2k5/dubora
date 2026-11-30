@@ -811,6 +811,8 @@ function App() {
   const [previewingVieneu, setPreviewingVieneu] = useState(false);
   const [vieneuPreviewError, setVieneuPreviewError] = useState("");
   const vieneuPreviewAudio = useRef<HTMLAudioElement | null>(null);
+  const vieneuPreviewUrl = useRef<string | null>(null);
+  const vieneuPreviewRequest = useRef(0);
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [voiceQuery, setVoiceQuery] = useState("");
   const [voiceLocale, setVoiceLocale] = useState<string | "all">("all");
@@ -825,6 +827,32 @@ function App() {
   const projectRootRef = useRef("");
   const scanRequestRef = useRef(0);
   const playRequestRef = useRef(0);
+
+  const previewVieneu = async () => {
+    const request = ++vieneuPreviewRequest.current;
+    vieneuPreviewAudio.current?.pause();
+    if (vieneuPreviewUrl.current) URL.revokeObjectURL(vieneuPreviewUrl.current);
+    vieneuPreviewUrl.current = null;
+    setPreviewingVieneu(true);
+    setVieneuPreviewError("");
+    try {
+      const bytes = await api.previewVieneu(config.projectRoot, config.vieneuVoice, config.vieneuSteps);
+      if (request !== vieneuPreviewRequest.current) return;
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
+      const audio = new Audio(url);
+      vieneuPreviewUrl.current = url;
+      vieneuPreviewAudio.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (vieneuPreviewUrl.current === url) vieneuPreviewUrl.current = null;
+      };
+      await audio.play();
+    } catch (error) {
+      if (request === vieneuPreviewRequest.current) setVieneuPreviewError(String(error));
+    } finally {
+      setPreviewingVieneu(false);
+    }
+  };
 
   const scan = async (root = savedConfig.projectRoot): Promise<boolean> => {
     const requestId = ++scanRequestRef.current;
@@ -865,6 +893,16 @@ function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    setVieneuPreviewError("");
+    return () => {
+      vieneuPreviewRequest.current += 1;
+      vieneuPreviewAudio.current?.pause();
+      if (vieneuPreviewUrl.current) URL.revokeObjectURL(vieneuPreviewUrl.current);
+      vieneuPreviewUrl.current = null;
+    };
+  }, [view, settingsSection, config.ttsProvider, config.projectRoot, config.vieneuVoice, config.vieneuSteps]);
 
   useEffect(() => {
     if (restoreProgressFocusRef.current) {
@@ -2129,7 +2167,7 @@ function App() {
                   <button type="button" className="secondary-button vieneu-action" aria-pressed={config.vieneuFavorites.includes(config.vieneuVoice)} onClick={() => setConfig({ ...config, vieneuFavorites: config.vieneuFavorites.includes(config.vieneuVoice) ? config.vieneuFavorites.filter((v) => v !== config.vieneuVoice) : [...config.vieneuFavorites, config.vieneuVoice] })}>{config.vieneuFavorites.includes(config.vieneuVoice) ? "★ Đã yêu thích" : "☆ Thêm vào yêu thích"}</button>
                   <label htmlFor="vieneu-steps">Số bước tạo giọng (8–32)</label>
                   <input className="vieneu-input" id="vieneu-steps" type="number" min="8" max="32" step="1" value={config.vieneuSteps} onChange={(event) => setConfig({ ...config, vieneuSteps: Number(event.target.value) })} />
-                  <button type="button" className="secondary-button vieneu-action" disabled={previewingVieneu || !config.projectRoot || !Number.isInteger(config.vieneuSteps) || config.vieneuSteps < 8 || config.vieneuSteps > 32} onClick={async () => { setPreviewingVieneu(true); setVieneuPreviewError(""); try { vieneuPreviewAudio.current?.pause(); const path = await api.previewVieneu(config.projectRoot, config.vieneuVoice, config.vieneuSteps); const audio = new Audio(convertFileSrc(path)); vieneuPreviewAudio.current = audio; await audio.play(); } catch (error) { setVieneuPreviewError(String(error)); } finally { setPreviewingVieneu(false); } }}>{previewingVieneu ? "Đang tạo mẫu…" : "Nghe thử giọng"}</button>
+                  <button type="button" className="secondary-button vieneu-action" disabled={previewingVieneu || !config.projectRoot || !Number.isInteger(config.vieneuSteps) || config.vieneuSteps < 8 || config.vieneuSteps > 32} onClick={() => void previewVieneu()}>{previewingVieneu ? "Đang tạo mẫu…" : "Nghe thử giọng"}</button>
                   {vieneuPreviewError && <p role="alert">{vieneuPreviewError}</p>}
                   <p>Lần đầu cần tải model và từ điển. Lưu thiết lập để giữ giọng yêu thích.</p>
                 </>}

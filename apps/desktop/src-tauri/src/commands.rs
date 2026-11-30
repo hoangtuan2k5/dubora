@@ -733,7 +733,7 @@ fn yt_dlp_error(output: &std::process::Output) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod youtube_quality_tests {
     use super::YoutubeQuality;
 
     #[test]
@@ -815,25 +815,22 @@ pub async fn preview_vieneu(
     root: String,
     voice: String,
     steps: usize,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     if root.trim().is_empty() {
         return Err("Hãy chọn thư mục dự án trước khi nghe thử".into());
     }
     let config = vieneu_config(&app, voice, steps)?;
     let root = PathBuf::from(root.trim());
     let ffmpeg = FfmpegPaths::resolve(app.path().resource_dir().ok().as_deref());
-    let id = dubora_core::tts_vieneu::VOICES
-        .iter()
-        .position(|voice| *voice == config.voice)
-        .ok_or("Giọng không hợp lệ")?;
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
-        let directory = root.join("work/.voice-preview").join(format!("{id}-{}", config.steps));
-        fs::create_dir_all(&directory)?;
-        let input = directory.join("preview.srt");
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let preview_root = root.join("work/.voice-preview");
+        fs::create_dir_all(&preview_root)?;
+        let directory = tempfile::Builder::new().prefix("sample-").tempdir_in(&preview_root)?;
+        let input = directory.path().join("preview.srt");
         fs::write(&input, "1\n00:00:00,000 --> 00:00:15,000\nXin chào các bạn. Trong bài học này, chúng ta sẽ tạo ứng dụng Spring Boot và gọi REST API.\n")?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        rt.block_on(dubora_core::tts_vieneu::generate_all_tts(&config, &root, &ffmpeg, &input, &directory, "preview", &dubora_core::progress::NoopProgress))?;
-        Ok(directory.join("seg_1.mp3").to_string_lossy().into_owned())
+        rt.block_on(dubora_core::tts_vieneu::generate_all_tts(&config, &root, &ffmpeg, &input, directory.path(), "preview", &dubora_core::progress::NoopProgress))?;
+        Ok(fs::read(directory.path().join("seg_1.mp3"))?)
     }).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
 }
 
@@ -1320,10 +1317,24 @@ fn read_config(path: &Path) -> Result<AppConfig, String> {
 fn read_config_unlocked(path: &Path) -> Result<AppConfig, String> {
     match fs::read(path) {
         Ok(contents) => {
-            let mut config: AppConfig = serde_json::from_slice(&contents)
+            let value: serde_json::Value = serde_json::from_slice(&contents)
+                .map_err(|error| format!("Không thể đọc {}: {error}", path.display()))?;
+            let legacy_steps = if value.get("vieneuSteps").is_none() {
+                value
+                    .get("korvaSteps")
+                    .and_then(|steps| steps.as_u64())
+                    .and_then(|steps| usize::try_from(steps).ok())
+                    .filter(|steps| (8..=32).contains(steps))
+            } else {
+                None
+            };
+            let mut config: AppConfig = serde_json::from_value(value)
                 .map_err(|error| format!("Không thể đọc {}: {error}", path.display()))?;
             if config.tts_provider == "korva" {
                 config.tts_provider = "vieneu".to_owned();
+                if let Some(steps) = legacy_steps {
+                    config.vieneu_steps = steps;
+                }
             }
             Ok(config)
         }
@@ -1654,8 +1665,18 @@ mod tests {
         assert!(loaded.azure_voice_style.is_empty());
         assert_eq!(loaded.ai_provider, "gemini");
         assert_eq!(loaded.tts_provider, "azure");
-        fs::write(&legacy_path, br#"{"ttsProvider":"korva"}"#).unwrap();
-        assert_eq!(read_config(&legacy_path).unwrap().tts_provider, "vieneu");
+        fs::write(&legacy_path, br#"{"ttsProvider":"korva","korvaSteps":24}"#).unwrap();
+        let migrated = read_config(&legacy_path).unwrap();
+        assert_eq!(migrated.tts_provider, "vieneu");
+        assert_eq!(migrated.vieneu_steps, 24);
+        write_config(&legacy_path, &migrated).unwrap();
+        assert_eq!(read_config(&legacy_path).unwrap().vieneu_steps, 24);
+        fs::write(
+            &legacy_path,
+            br#"{"ttsProvider":"korva","korvaSteps":24,"vieneuSteps":8}"#,
+        )
+        .unwrap();
+        assert_eq!(read_config(&legacy_path).unwrap().vieneu_steps, 8);
         assert!(!loaded.live_playback);
         assert_eq!(
             loaded.gemini_model,
