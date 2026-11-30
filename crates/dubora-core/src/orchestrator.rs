@@ -1413,8 +1413,9 @@ fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
             .as_ref()
             .map(|v| {
                 format!(
-                    "vieneu:{}:{}:{}",
+                    "vieneu:{}:{}:{}:{}",
                     crate::tts_vieneu::REVISION,
+                    crate::tts_vieneu::SYNTHESIS_VERSION,
                     v.voice,
                     v.steps
                 )
@@ -1608,6 +1609,13 @@ mod tests {
             ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
         };
         let initial = output_settings_identity(&config, DubOptions::default());
+        let old_identity = tts_cache_key(
+            "output-settings-v1",
+            &format!("vieneu:{}:Hữu Quân:16", crate::tts_vieneu::REVISION),
+            "",
+            "false:None:CaptionDerived:true:false:false:false:",
+        );
+        assert_ne!(initial, old_identity);
         config.vieneu.as_mut().unwrap().steps = 17;
         assert_ne!(
             initial,

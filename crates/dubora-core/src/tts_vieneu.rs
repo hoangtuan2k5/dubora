@@ -63,6 +63,37 @@ mod tests {
     }
 
     #[test]
+    fn chunks_keep_english_phonemes_together() {
+        let text =
+            "trong phần tiếp theo chúng ta sẽ học cách gọi thử <en>a p i</en> để lấy dữ liệu.";
+        let chunks = split_text(text);
+        assert_eq!(chunks.join(" "), text);
+        assert!(chunks.iter().any(|chunk| chunk.contains("<en>a p i</en>")));
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.contains("<en>") == chunk.contains("</en>"))
+        );
+    }
+
+    #[test]
+    fn synthesis_change_invalidates_old_audio() {
+        let config = VieNeuConfig {
+            voice: "Hữu Quân".into(),
+            steps: 16,
+            runtime_path: PathBuf::new(),
+            g2p_path: PathBuf::new(),
+        };
+        let old_key = tts_cache_key(
+            "vieneu-nano",
+            &config.voice,
+            &format!("{REVISION}:v1:{}", config.steps),
+            "Xin chào",
+        );
+        assert_ne!(key(&config, "Xin chào"), old_key);
+    }
+
+    #[test]
     fn concurrent_downloads_do_not_remove_a_verified_asset() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let target = directory.path().join("asset");
@@ -97,6 +128,7 @@ use std::{
 };
 
 pub const REVISION: &str = "aba295eb96a6fa6003ebe417cc1f2802a7adc1dc";
+pub const SYNTHESIS_VERSION: &str = "v2";
 const MODEL_BASE: &str = "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Nano/resolve/aba295eb96a6fa6003ebe417cc1f2802a7adc1dc/";
 const ASSETS: &[(&str, &str, &str)] = &[
     (
@@ -261,9 +293,18 @@ async fn ensure_assets(
 fn split_text(text: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut chunk = Vec::new();
+    let mut in_english = false;
     for word in text.split_whitespace() {
+        if word.contains("<en>") {
+            in_english = true;
+        }
+        if word.contains("</en>") {
+            in_english = false;
+        }
         chunk.push(word);
-        if chunk.len() >= 12 || (chunk.len() >= 5 && word.ends_with(['.', '?', '!'])) {
+        if !in_english
+            && (chunk.len() >= 12 || (chunk.len() >= 5 && word.ends_with(['.', '?', '!'])))
+        {
             result.push(chunk.join(" "));
             chunk.clear();
         }
@@ -298,7 +339,7 @@ fn key(config: &VieNeuConfig, text: &str) -> String {
     tts_cache_key(
         "vieneu-nano",
         &config.voice,
-        &format!("{REVISION}:v1:{}", config.steps),
+        &format!("{REVISION}:{SYNTHESIS_VERSION}:{}", config.steps),
         text,
     )
 }
@@ -446,6 +487,16 @@ mod integration_tests {
             &crate::progress::NoopProgress,
         )
         .await?;
+        let phonemizer = Phonemizer::load(&config.g2p_path, &model.join("sea_g2p.bin"))?;
+        let normalized = phonemizer
+            .normalize("Trong phần tiếp theo chúng ta sẽ học cách gọi thử API để lấy dữ liệu.")?;
+        let chunks = split_text(&normalized);
+        let api_phones = phonemizer.phonemize("<en>a p i</en>")?;
+        assert!(chunks.iter().any(|chunk| {
+            phonemizer
+                .phonemize(chunk)
+                .is_ok_and(|phones| phones.contains(&api_phones))
+        }));
         let path = output.join("seg_1.mp3");
         assert!(ffmpeg.is_valid_audio(&path));
         let before = fs::metadata(&path)?.modified()?;

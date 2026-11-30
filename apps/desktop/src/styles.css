@@ -64,7 +64,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -636,6 +637,10 @@ h1 {
   background: var(--navy);
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+
+.config-panel > select.vieneu-input {
+  padding-right: 36px;
 }
 
 .config-panel > .vieneu-input:focus-visible {
@@ -3098,6 +3103,22 @@ button.guide-link:hover {
     margin-right: 16px;
     margin-left: 16px;
   }
+}
+
+.config-panel > select.vieneu-input,
+.select-wrap select,
+.hub-playlist-actions select,
+.library-tools select,
+.media-controls select,
+.youtube-import select,
+.natural-mode select {
+  appearance: none;
+  padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 15px center, right 10px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
 }
 
 @media (prefers-reduced-motion: reduce) {
