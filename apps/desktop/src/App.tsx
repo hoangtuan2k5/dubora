@@ -7,8 +7,9 @@ import {
   IconArrowRight,
   IconBrandAzure,
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
   IconCircleCheckFilled,
-  IconClock,
   IconEye,
   IconEyeOff,
   IconBook,
@@ -762,6 +763,12 @@ function App() {
     : !!config.aiApiKey.trim() && !!config.aiModel.trim() && !!config.aiBaseUrl.trim();
   const [videos, setVideos] = useState<VideoInfo[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deletingVideos, setDeletingVideos] = useState(false);
+  const [mutationBusy, setMutationBusy] = useState(false);
+  const mutationLock = useRef(false);
+  const [showProgress, setShowProgress] = useState(true);
+  const progressToggleRef = useRef<HTMLButtonElement>(null);
+  const restoreProgressFocusRef = useRef(false);
   const [query, setQuery] = useState("");
   const [libraryView, setLibraryView] = useState<LibraryView>("list");
   const [librarySort, setLibrarySort] = useState<LibrarySort>("name");
@@ -822,7 +829,7 @@ function App() {
   const scanRequestRef = useRef(0);
   const playRequestRef = useRef(0);
 
-  const scan = async (root = config.projectRoot): Promise<boolean> => {
+  const scan = async (root = savedConfig.projectRoot): Promise<boolean> => {
     const requestId = ++scanRequestRef.current;
     if (!root) {
       setVideos([]);
@@ -833,14 +840,14 @@ function App() {
     setNotice("");
     try {
       const found = await api.scanVideos(root);
-      if (requestId !== scanRequestRef.current) return false;
+      if (requestId !== scanRequestRef.current || root !== projectRootRef.current) return false;
       setVideos(found);
       setSelected((current) =>
         new Set([...current].filter((path) => found.some((video) => video.relativePath === path))),
       );
       return true;
     } catch (error) {
-      if (requestId !== scanRequestRef.current) return false;
+      if (requestId !== scanRequestRef.current || root !== projectRootRef.current) return false;
       setVideos([]);
       setSelected(new Set());
       setNotice(`Không thể quét thư viện: ${describeError(error)}`);
@@ -863,6 +870,13 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
+    if (restoreProgressFocusRef.current) {
+      progressToggleRef.current?.focus();
+      restoreProgressFocusRef.current = false;
+    }
+  }, [showProgress]);
+
+  useEffect(() => {
     const setTooltipSide = (event: PointerEvent) => {
       const target = (event.target as HTMLElement).closest<HTMLElement>("[data-tooltip]");
       if (!target) return;
@@ -878,12 +892,16 @@ function App() {
   }, [savedConfig.projectRoot]);
 
   useEffect(() => {
-    if ((view !== "library" && view !== "hub") || !config.projectRoot) return;
+    if ((view !== "library" && view !== "hub") || !savedConfig.projectRoot || mutationBusy) return;
+    const root = savedConfig.projectRoot;
     const timer = window.setInterval(() => {
-      void api.scanVideos(config.projectRoot).then(refreshVideos).catch(() => {});
+      const requestId = scanRequestRef.current;
+      void api.scanVideos(root).then((found) => {
+        if (root === projectRootRef.current && requestId === scanRequestRef.current) refreshVideos(found);
+      }).catch(() => {});
     }, 5_000);
     return () => window.clearInterval(timer);
-  }, [view, config.projectRoot]);
+  }, [view, savedConfig.projectRoot, mutationBusy]);
 
   useEffect(() => {
     let active = true;
@@ -891,6 +909,7 @@ function App() {
       .then(([saved, status]) => {
         if (!active) return;
         const loaded = { ...DEFAULT_CONFIG, ...saved };
+        projectRootRef.current = loaded.projectRoot;
         setConfig(loaded);
         setSavedConfig(loaded);
         setFfmpeg(status);
@@ -1067,8 +1086,8 @@ function App() {
   }, [logs]);
 
   const projectPlaylists = useMemo(
-    () => config.playlists.filter((playlist) => playlist.projectRoot === config.projectRoot),
-    [config.playlists, config.projectRoot],
+    () => savedConfig.playlists.filter((playlist) => playlist.projectRoot === savedConfig.projectRoot),
+    [savedConfig.playlists, savedConfig.projectRoot],
   );
 
   const visibleVideos = useMemo(() => {
@@ -1106,10 +1125,17 @@ function App() {
     : 0;
 
   const save = async () => {
+    if (!beginMutation()) return;
     setSaving(true);
     setNotice("");
     try {
-      const result = await api.saveConfig(config);
+      const result = await api.saveConfig(config, savedConfig);
+      if (projectRootRef.current !== config.projectRoot) {
+        projectRootRef.current = config.projectRoot;
+        ++scanRequestRef.current;
+        setVideos([]);
+        setSelected(new Set());
+      }
       setSavedConfig(config);
       if (config.ttsProvider === "korva" || config.livePlayback) setNaturalVoice(false);
       const status = await api.ffmpegStatus();
@@ -1128,6 +1154,7 @@ function App() {
       setNotice(`Không thể lưu thiết lập: ${describeError(error)}`);
     } finally {
       setSaving(false);
+      endMutation();
     }
   };
 
@@ -1305,14 +1332,15 @@ function App() {
 
   const importYoutube = async () => {
     if (!youtubeUrl.trim() || importingYoutube) return;
-    if (!config.projectRoot) {
+    if (!savedConfig.projectRoot) {
       setNotice("Chọn và lưu thư mục dự án trước khi tải từ YouTube.");
       return;
     }
+    if (!beginMutation()) return;
     setImportingYoutube(true);
     setNotice("");
     try {
-      const result = await api.importYoutube(youtubeUrl.trim(), youtubeQuality);
+      const result = await api.importYoutube(savedConfig.projectRoot, youtubeUrl.trim(), youtubeQuality);
       setYoutubeUrl("");
       setVideos(result.videos);
       setSelected(new Set([result.relativePath]));
@@ -1321,23 +1349,37 @@ function App() {
       setNotice(`Không thể tải từ YouTube: ${describeError(error)}`);
     } finally {
       setImportingYoutube(false);
+      endMutation();
     }
+  };
+
+  const beginMutation = () => {
+    if (mutationLock.current) return false;
+    mutationLock.current = true;
+    setMutationBusy(true);
+    return true;
+  };
+
+  const endMutation = () => {
+    mutationLock.current = false;
+    setMutationBusy(false);
   };
 
   const savePlaylists = async (playlists: Playlist[]) => {
     const updated = { ...savedConfig, playlists };
-    await api.saveConfig(updated);
+    await api.saveConfig(updated, savedConfig);
     setConfig(updated);
     setSavedConfig(updated);
   };
 
   const createPlaylist = async () => {
-    if (!config.projectRoot) return;
+    if (!savedConfig.projectRoot) return;
     const name = window.prompt("Tên playlist mới")?.trim();
     if (!name) return;
+    if (!beginMutation()) return;
     const playlist: Playlist = {
       id: globalThis.crypto.randomUUID(),
-      projectRoot: config.projectRoot,
+      projectRoot: savedConfig.projectRoot,
       name,
       videoPaths: [],
     };
@@ -1347,18 +1389,23 @@ function App() {
       setNotice(`Đã tạo playlist “${name}”.`);
     } catch (error) {
       setNotice(`Không thể lưu playlist: ${describeError(error)}`);
+    } finally {
+      endMutation();
     }
   };
 
   const addSelectedToPlaylist = async () => {
     const playlist = projectPlaylists.find((item) => item.id === activePlaylist);
     if (!playlist || !selected.size) return;
+    if (!beginMutation()) return;
     const videoPaths = [...new Set([...playlist.videoPaths, ...selected])];
     try {
       await savePlaylists(config.playlists.map((item) => item.id === playlist.id ? { ...item, videoPaths } : item));
       setNotice(`Đã thêm ${selected.size} video vào “${playlist.name}”.`);
     } catch (error) {
       setNotice(`Không thể cập nhật playlist: ${describeError(error)}`);
+    } finally {
+      endMutation();
     }
   };
 
@@ -1369,13 +1416,33 @@ function App() {
     setLoadingPlayback(false);
   };
 
+  const syncLibraryConfig = async (latest: AppConfig) => {
+    setConfig((current) => Object.fromEntries(
+      (Object.keys(latest) as (keyof AppConfig)[]).map((key) => [key,
+        key !== "playlists" && current[key] !== savedConfig[key] ? current[key] : latest[key],
+      ]),
+    ) as AppConfig);
+    if (latest.projectRoot === savedConfig.projectRoot) {
+      setSavedConfig(latest);
+      return false;
+    }
+    projectRootRef.current = latest.projectRoot;
+    ++scanRequestRef.current;
+    setVideos([]);
+    setSelected(new Set());
+    closePlayer();
+    setSavedConfig(latest);
+    await scan(latest.projectRoot);
+    return true;
+  };
+
   const playVideo = async (video: VideoInfo) => {
     const requestId = ++playRequestRef.current;
     setActiveVideo(video);
     setPlayback(null);
     setLoadingPlayback(true);
     try {
-      const nextPlayback = await api.getVideoPlayback(video.relativePath);
+      const nextPlayback = await api.getVideoPlayback(savedConfig.projectRoot, video.relativePath);
       if (requestId === playRequestRef.current) setPlayback(nextPlayback);
     } catch (error) {
       if (requestId === playRequestRef.current) setNotice(`Không thể mở video: ${describeError(error)}`);
@@ -1390,47 +1457,75 @@ function App() {
     const currentStem = extension > 0 ? filename.slice(0, extension) : filename;
     const newStem = window.prompt("Tên mới của video (không gồm phần mở rộng)", currentStem)?.trim();
     if (!newStem || newStem === currentStem) return;
+    if (!beginMutation()) return;
     try {
-      const result = await api.renameVideo(video.relativePath, newStem);
+      const result = await api.renameVideo(savedConfig.projectRoot, video.relativePath, newStem);
       setVideos(result.videos);
       setSelected((current) => new Set([...current].filter((path) => path !== video.relativePath)));
-      const newPath = video.relativePath.slice(0, -filename.length) + `${newStem}${filename.slice(extension)}`;
-      await savePlaylists(config.playlists.map((playlist) => ({
-        ...playlist,
-        videoPaths: playlist.videoPaths.map((path) => path === video.relativePath ? newPath : path),
-      })));
+      const changedProject = await syncLibraryConfig(result.config);
       if (activeVideo?.relativePath === video.relativePath) closePlayer();
-      setNotice(`Đã đổi tên video${video.hasSrt ? " và SRT tương ứng" : ""}.`);
+      setNotice(`Đã đổi tên video${video.hasSrt ? " và SRT tương ứng" : ""}.${changedProject ? " Dự án đã đổi ở cửa sổ khác; thư viện đã được tải lại." : ""}`);
     } catch (error) {
       setNotice(`Không thể đổi tên video: ${describeError(error)}`);
+    } finally {
+      endMutation();
     }
   };
 
-  const deleteVideo = async (video: VideoInfo) => {
-    if (!window.confirm(`Xóa ${video.relativePath}${video.hasSrt ? " và SRT tương ứng" : ""}?\n\nOutput đã dub sẽ được giữ lại.`)) return;
+  const deleteVideos = async (targets: VideoInfo[]) => {
+    if (!targets.length || busy || mutationLock.current) return;
+    const description = targets.length === 1 ? targets[0].relativePath : `${targets.length} video đã chọn`;
+    if (!window.confirm(`Xóa ${description} và SRT tương ứng nếu có?\n\nThư mục dự án: ${savedConfig.projectRoot}\nOutput đã dub sẽ được giữ lại.`)) return;
+    if (!beginMutation()) return;
+    ++scanRequestRef.current;
+    setScanning(false);
+    setDeletingVideos(true);
+    const errors: string[] = [];
+    let found = videos;
     try {
-      const result = await api.deleteVideo(video.relativePath);
-      setVideos(result.videos);
-      setSelected((current) => new Set([...current].filter((path) => path !== video.relativePath)));
-      await savePlaylists(config.playlists.map((playlist) => ({
-        ...playlist,
-        videoPaths: playlist.videoPaths.filter((path) => path !== video.relativePath),
-      })));
-      if (activeVideo?.relativePath === video.relativePath) closePlayer();
-      setNotice(`Đã xóa video${video.hasSrt ? " và SRT tương ứng" : ""}.`);
-    } catch (error) {
-      setNotice(`Không thể xóa video: ${describeError(error)}`);
+      for (const video of targets) {
+        try {
+          found = (await api.deleteVideo(savedConfig.projectRoot, video.relativePath)).videos;
+        } catch (error) {
+          errors.push(`${video.relativePath}: ${describeError(error)}`);
+        }
+      }
+      try {
+        found = await api.scanVideos(savedConfig.projectRoot);
+      } catch (error) {
+        errors.push(`Không thể quét lại thư viện: ${describeError(error)}`);
+      }
+      const remaining = new Set(found.map((video) => video.relativePath));
+      const removed = new Set(targets.map((video) => video.relativePath).filter((path) => !remaining.has(path)));
+      refreshVideos(found);
+      if (activeVideo && removed.has(activeVideo.relativePath)) closePlayer();
+      if (removed.size) {
+        try {
+          const latest = await api.removeDeletedFromPlaylists(savedConfig.projectRoot, [...removed]);
+          if (await syncLibraryConfig(latest)) {
+            errors.push("Dự án đã đổi ở cửa sổ khác; thư viện đã được tải lại");
+          }
+        } catch (error) {
+          errors.push(`Không thể cập nhật playlist: ${describeError(error)}`);
+        }
+      }
+      setNotice(`Đã xóa ${removed.size}/${targets.length} video. ${errors.length ? `Lỗi: ${errors.join("; ")}` : ""}`);
+    } finally {
+      setDeletingVideos(false);
+      endMutation();
     }
   };
 
   const run = async (targets: string[]) => {
-    if (!targets.length || busy) return;
+    if (!targets.length || busy || deletingVideos) return;
     setBusy(true);
     setLogs([]);
     setProgress(null);
     setNotice("");
     try {
       const jobId = await api.startDub(
+        savedConfig.projectRoot,
+        savedConfig,
         targets,
         force,
         forceTts,
@@ -1547,7 +1642,7 @@ function App() {
           >
             <IconLibrary size={19} /> Thư viện <span>{videos.length}</span>
           </button>
-          <button className={view === "settings" ? "active" : ""} onClick={() => setView("settings")}>
+          <button className={view === "settings" ? "active" : ""} disabled={mutationBusy} onClick={() => setView("settings")}>
             <IconSettings size={19} /> Thiết lập
           </button>
           {view === "settings" && <div className="settings-subnav" aria-label="Các mục thiết lập">
@@ -1584,9 +1679,9 @@ function App() {
           <div className="breadcrumb" aria-live="polite">
             {view === "hub" ? "Dubora Hub" : view === "library" ? "Thư viện" : view === "settings" ? "Thiết lập" : "Hướng dẫn"}
           </div>
-          <div className="root-chip" data-tooltip={config.projectRoot || "Chưa chọn project root"}>
+          <div className="root-chip" data-tooltip={(view === "settings" ? config.projectRoot : savedConfig.projectRoot) || "Chưa chọn project root"}>
             <IconFolder size={16} />
-            <span>{config.projectRoot || "Chưa chọn project root"}</span>
+            <span>{(view === "settings" ? config.projectRoot : savedConfig.projectRoot) || "Chưa chọn project root"}</span>
           </div>
         </header>
 
@@ -1660,7 +1755,7 @@ function App() {
                     </div>
                   </li>
                 </ol>
-                <button type="button" className="guide-link" onClick={() => setView("settings")}>
+                <button type="button" className="guide-link" disabled={mutationBusy} onClick={() => setView("settings")}>
                   Đi tới Thiết lập <IconArrowRight size={16} />
                 </button>
               </article>
@@ -1981,8 +2076,8 @@ function App() {
                     <option value="all">Toàn bộ thư viện</option>
                     {projectPlaylists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
                   </select>
-                  <button className="secondary-button" onClick={() => void createPlaylist()} disabled={!config.projectRoot}><IconPlus size={18} /> Playlist</button>
-                  <button className="secondary-button" onClick={() => void addSelectedToPlaylist()} disabled={activePlaylist === "all" || !selected.size}><IconPlaylistAdd size={18} /> Thêm đã chọn</button>
+                  <button className="secondary-button" onClick={() => void createPlaylist()} disabled={!savedConfig.projectRoot || mutationBusy}><IconPlus size={18} /> Playlist</button>
+                  <button className="secondary-button" onClick={() => void addSelectedToPlaylist()} disabled={activePlaylist === "all" || !selected.size || mutationBusy}><IconPlaylistAdd size={18} /> Thêm đã chọn</button>
                 </div>
               </article>
 
@@ -2470,7 +2565,7 @@ function App() {
           </section>
         ) : (
           <section className="library-page page-enter" aria-label="Thư viện">
-            <div className="library-layout">
+            <div className={`library-layout${showProgress ? "" : " progress-collapsed"}`}>
               <div className="panel control-bar">
                 <div className="youtube-import">
                   <IconBrandYoutube size={19} />
@@ -2508,7 +2603,7 @@ function App() {
                     type="button"
                     className="secondary-button youtube-button"
                     onClick={() => void importYoutube()}
-                    disabled={!youtubeUrl.trim() || importingYoutube}
+                    disabled={!youtubeUrl.trim() || importingYoutube || mutationBusy}
                   >
                     {importingYoutube ? <IconLoader2 className="spin" size={18} /> : <IconBrandYoutube size={18} />}
                     {importingYoutube ? "Đang tải…" : "Tải từ YouTube"}
@@ -2548,8 +2643,10 @@ function App() {
                     <option value="all">Mọi playlist</option>
                     {projectPlaylists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
                   </select>
-                  <button className="tool-button" onClick={() => void createPlaylist()} disabled={!config.projectRoot}><IconPlus size={16} /> Playlist</button>
-                  <button className="tool-button" onClick={() => void addSelectedToPlaylist()} disabled={activePlaylist === "all" || !selected.size}><IconPlaylistAdd size={16} /> Thêm</button>
+                  <button className="tool-button" onClick={() => void createPlaylist()} disabled={!savedConfig.projectRoot || mutationBusy}><IconPlus size={16} /> Playlist</button>
+                  <button className="tool-button" onClick={() => void addSelectedToPlaylist()} disabled={activePlaylist === "all" || !selected.size || mutationBusy}><IconPlaylistAdd size={16} /> Thêm</button>
+                  <button type="button" className="tool-button" onClick={toggleAllVisible} disabled={!visibleVideos.length || deletingVideos}>{visibleVideos.length > 0 && visibleVideos.every((video) => selected.has(video.relativePath)) ? "Bỏ chọn hiển thị" : "Chọn tất cả hiển thị"}</button>
+                  <button type="button" className="tool-button bulk-delete" onClick={() => void deleteVideos(videos.filter((video) => selected.has(video.relativePath)))} disabled={!selected.size || busy || mutationBusy}><IconTrash size={16} /> {deletingVideos ? "Đang xóa…" : `Xóa đã chọn${selected.size ? ` (${selected.size})` : ""}`}</button>
                 </div>
                 <div className="option-chips" role="group" aria-label="Tùy chọn dub">
                   <OptionChip
@@ -2645,8 +2742,8 @@ function App() {
                   <button
                     type="button"
                     className="secondary-button"
-                    onClick={() => openPath(outputPath(config.projectRoot))}
-                    disabled={!config.projectRoot}
+                    onClick={() => openPath(outputPath(savedConfig.projectRoot))}
+                    disabled={!savedConfig.projectRoot}
                   >
                     <IconFolderOpen size={18} /> Outputs
                   </button>
@@ -2654,7 +2751,7 @@ function App() {
                     type="button"
                     className="secondary-button"
                     onClick={() => void scan()}
-                    disabled={scanning || !config.projectRoot}
+                    disabled={scanning || !savedConfig.projectRoot}
                   >
                     {scanning ? <IconLoader2 className="spin" size={18} /> : <IconRefresh size={18} />}
                     Quét lại
@@ -2676,7 +2773,7 @@ function App() {
                   <button
                     type="button"
                     className="primary-button run-button"
-                    disabled={busy || !selected.size || !ffmpeg?.ready}
+                    disabled={busy || deletingVideos || !selected.size || !ffmpeg?.ready}
                     onClick={() => void run([...selected])}
                   >
                     {busy ? <IconLoader2 className="spin" size={19} /> : <IconPlayerPlayFilled size={19} />}
@@ -2687,8 +2784,8 @@ function App() {
               </div>
 
               <article className="panel library-panel">
-                {!config.projectRoot ? (
-                  <div className="empty-state"><IconFolder size={38} /><h2>Chọn project root để bắt đầu</h2><p>Trong Thiết lập, chọn folder dự án — app sẽ tự tạo assets/video, assets/srt, outputs.</p><button className="primary-button" onClick={() => setView("settings")}><IconSettings size={18} /> Mở thiết lập</button></div>
+                {!savedConfig.projectRoot ? (
+                  <div className="empty-state"><IconFolder size={38} /><h2>Chọn project root để bắt đầu</h2><p>Trong Thiết lập, chọn folder dự án — app sẽ tự tạo assets/video, assets/srt, outputs.</p><button className="primary-button" disabled={mutationBusy} onClick={() => setView("settings")}><IconSettings size={18} /> Mở thiết lập</button></div>
                 ) : !videos.length && !scanning ? (
                   <div className="empty-state"><IconVideo size={38} /><h2>Chưa tìm thấy video</h2><p>Bỏ file vào assets/video (và SRT khớp trong assets/srt), rồi quét lại.</p></div>
                 ) : (
@@ -2709,9 +2806,9 @@ function App() {
                                 <td><span className={`badge ${video.hasOutput ? "cyan" : "muted"}`}><span className="mini-dot" />{video.hasOutput ? "Đã dub" : "Chưa có"}</span></td>
                                 <td><div className="row-actions">
                                   <button className="icon-button row-action" onClick={() => void playVideo(video)} aria-label={`Phát ${video.relativePath}`} data-tooltip="Phát trong Dubora"><IconPlayerPlayFilled size={18} /></button>
-                                  <button className="icon-button row-action" disabled={busy} onClick={() => void renameVideo(video)} aria-label={`Đổi tên ${video.relativePath}`} data-tooltip="Đổi tên video và SRT"><IconPencil size={18} /></button>
-                                  <button className="icon-button row-action danger" disabled={busy} onClick={() => void deleteVideo(video)} aria-label={`Xóa ${video.relativePath}`} data-tooltip="Xóa video và SRT"><IconTrash size={18} /></button>
-                                  <button className="icon-button row-action" disabled={!video.hasOutput} onClick={() => openPath(outputPath(config.projectRoot, video.relativePath))} aria-label={`Mở output của ${video.relativePath}`} data-tooltip="Mở output"><IconFolderOpen size={18} /></button>
+                                  <button className="icon-button row-action" disabled={busy || mutationBusy} onClick={() => void renameVideo(video)} aria-label={`Đổi tên ${video.relativePath}`} data-tooltip="Đổi tên video và SRT"><IconPencil size={18} /></button>
+                                  <button className="icon-button row-action danger" disabled={busy || mutationBusy} onClick={() => void deleteVideos([video])} aria-label={`Xóa ${video.relativePath}`} data-tooltip="Xóa video và SRT"><IconTrash size={18} /></button>
+                                  <button className="icon-button row-action" disabled={!video.hasOutput} onClick={() => openPath(outputPath(savedConfig.projectRoot, video.relativePath))} aria-label={`Mở output của ${video.relativePath}`} data-tooltip="Mở output"><IconFolderOpen size={18} /></button>
                                 </div></td>
                               </tr>
                             )),
@@ -2728,7 +2825,7 @@ function App() {
                             {group.videos.map((video) => (
                               <article key={video.relativePath} className={selected.has(video.relativePath) ? "video-card selected" : "video-card"}>
                                 <button className="video-card-preview" onClick={() => void playVideo(video)} aria-label={`Phát ${videoName(video)}`}>
-                                  <video muted playsInline preload="metadata" src={convertFileSrc(joinPath(config.projectRoot, "assets", "video", video.relativePath))} onLoadedMetadata={(event) => { event.currentTarget.currentTime = Math.min(0.1, event.currentTarget.duration / 10); }} />
+                                  <video muted playsInline preload="metadata" src={convertFileSrc(joinPath(savedConfig.projectRoot, "assets", "video", video.relativePath))} onLoadedMetadata={(event) => { event.currentTarget.currentTime = Math.min(0.1, event.currentTarget.duration / 10); }} />
                                   <span><IconPlayerPlayFilled size={24} /></span>
                                 </button>
                                 <div className="video-card-body"><div><strong>{videoName(video)}</strong><small>{videoCourse(video)} · {formatAddedAt(video.addedAt)}</small></div><input type="checkbox" aria-label={`Chọn ${video.relativePath}`} checked={selected.has(video.relativePath)} onChange={() => toggleSelected(video.relativePath)} /></div>
@@ -2742,7 +2839,7 @@ function App() {
                 )}
               </article>
 
-              <article className="panel progress-panel job-monitor" aria-live="polite">
+              {showProgress ? <article id="job-monitor" className="panel progress-panel job-monitor" aria-live="polite">
                 <div className="job-col job-col-status">
                   <div className="progress-head">
                     <div>
@@ -2751,13 +2848,13 @@ function App() {
                         {busy ? "ĐANG CHẠY" : progress?.stage === "error" ? "LỖI" : progress ? "HOÀN TẤT" : "CHỜ"}
                       </strong>
                     </div>
-                    <span className="job-time"><IconClock size={15} /> Trực tiếp</span>
+                    <button ref={progressToggleRef} type="button" className="job-toggle" onClick={() => { restoreProgressFocusRef.current = true; setShowProgress(false); }} aria-expanded="true" aria-controls="job-monitor" title="Thu gọn tiến độ"><IconChevronDown size={17} /><span className="sr-only">Thu gọn tiến độ</span></button>
                   </div>
                   <div className="current-file" data-tooltip={progress?.video}>
                     {progress?.video || progress?.message || "Chưa có job nào"}
                   </div>
                   <div className="progress-value">
-                    <strong>{progressValue.toString().padStart(2, "0")}</strong>
+                    <strong>{progressValue}</strong>
                     <span>%</span>
                     <small>
                       {progress?.current != null && progress.total ? `${progress.current} / ${progress.total}` : ""}
@@ -2804,7 +2901,7 @@ function App() {
                     <div ref={logEndRef} />
                   </div>
                 </div>
-              </article>
+              </article> : <button ref={progressToggleRef} type="button" className="panel job-monitor-collapsed" onClick={() => { restoreProgressFocusRef.current = true; setShowProgress(true); }} aria-expanded="false"><IconChevronUp size={17} /> Mở tiến độ và nhật ký <span>{busy ? "Đang chạy" : progress?.stage === "error" ? "Lỗi" : progress ? "Hoàn tất" : "Chờ"} · {progressValue}%</span></button>}
             </div>
             {activeVideo && !live && (
               <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát video">

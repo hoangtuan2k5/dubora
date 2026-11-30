@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -21,6 +22,7 @@ use tauri::{AppHandle, Emitter, Manager};
 static DUB_RUNNING: AtomicBool = AtomicBool::new(false);
 static DUB_CANCEL: AtomicBool = AtomicBool::new(false);
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONFIG_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 static LIVE_STOP_CURRENT: AtomicBool = AtomicBool::new(false);
 static LIVE_JOB: Mutex<Option<LiveJob>> = Mutex::new(None);
 
@@ -117,6 +119,8 @@ impl Default for AppConfig {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartDubRequest {
+    pub root: String,
+    pub expected_config: AppConfig,
     pub targets: Vec<String>,
     pub force: bool,
     pub force_tts: bool,
@@ -154,6 +158,7 @@ pub struct FfmpegStatus {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YoutubeImportRequest {
+    pub root: String,
     pub url: String,
     #[serde(default)]
     pub quality: YoutubeQuality,
@@ -217,6 +222,7 @@ pub struct YoutubeImportResult {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameVideoRequest {
+    pub root: String,
     pub relative_path: String,
     pub new_stem: String,
 }
@@ -225,6 +231,13 @@ pub struct RenameVideoRequest {
 #[serde(rename_all = "camelCase")]
 pub struct LibraryMutationResult {
     pub videos: Vec<VideoInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameVideoResult {
+    pub videos: Vec<VideoInfo>,
+    pub config: AppConfig,
 }
 
 #[derive(Clone, Serialize)]
@@ -341,7 +354,11 @@ pub struct SaveConfigResult {
 }
 
 #[tauri::command]
-pub fn save_config(app: AppHandle, config: AppConfig) -> Result<SaveConfigResult, String> {
+pub fn save_config(
+    app: AppHandle,
+    config: AppConfig,
+    expected_config: AppConfig,
+) -> Result<SaveConfigResult, String> {
     let root = config.project_root.trim();
     if root.is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
@@ -359,8 +376,17 @@ pub fn save_config(app: AppHandle, config: AppConfig) -> Result<SaveConfigResult
     .map_err(|error| format!("{error:#}"))?;
     let created_dirs = dubora_core::ensure_project_layout(Path::new(root))
         .map_err(|error| format!("{error:#}"))?;
-    write_config(&config_path(&app)?, &config)?;
+    write_config_if_current(&config_path(&app)?, &expected_config, &config)?;
     Ok(SaveConfigResult { created_dirs })
+}
+
+#[tauri::command]
+pub fn remove_deleted_from_playlists(
+    app: AppHandle,
+    root: String,
+    paths: Vec<String>,
+) -> Result<AppConfig, String> {
+    update_deleted_playlists(&config_path(&app)?, &root, &paths)
 }
 
 #[tauri::command]
@@ -378,28 +404,84 @@ pub async fn scan_videos(root: String) -> Result<Vec<VideoInfo>, String> {
 pub fn rename_video(
     app: AppHandle,
     request: RenameVideoRequest,
-) -> Result<LibraryMutationResult, String> {
-    let root = configured_project_root(&app)?;
-    rename_input_video(&root, Path::new(&request.relative_path), &request.new_stem)
+) -> Result<RenameVideoResult, String> {
+    let config = rename_video_and_update_playlists(&config_path(&app)?, &request)?;
+    let videos = dubora_core::scan_videos(Path::new(request.root.trim()))
         .map_err(|error| format!("{error:#}"))?;
-    let videos = dubora_core::scan_videos(&root).map_err(|error| format!("{error:#}"))?;
+    Ok(RenameVideoResult { videos, config })
+}
+
+fn rename_video_and_update_playlists(
+    path: &Path,
+    request: &RenameVideoRequest,
+) -> Result<AppConfig, String> {
+    if request.root.trim().is_empty() {
+        return Err("Chưa chọn thư mục dự án".to_owned());
+    }
+    let root = Path::new(request.root.trim());
+    let _lock = lock_config(path)?;
+    let mut config = read_config_unlocked(path)?;
+    let original_video = root
+        .join("assets/video")
+        .join(&request.relative_path)
+        .canonicalize()
+        .map_err(|error| format!("Không tìm thấy video: {error}"))?;
+    let original_srt = find_matching_srt(root, &original_video).ok();
+    let new_path = rename_input_video(root, Path::new(&request.relative_path), &request.new_stem)
+        .map_err(|error| format!("{error:#}"))?;
+    let new_path_text = new_path.to_string_lossy().into_owned();
+    for playlist in &mut config.playlists {
+        if playlist.project_root == request.root {
+            for video in &mut playlist.video_paths {
+                if *video == request.relative_path {
+                    *video = new_path_text.clone();
+                }
+            }
+        }
+    }
+    if let Err(error) = write_config_unlocked(path, &config) {
+        let rollback = (|| -> std::io::Result<()> {
+            if original_video.exists() || original_srt.as_ref().is_some_and(|srt| srt.exists()) {
+                return Err(std::io::Error::other("Đường dẫn gốc đã tồn tại"));
+            }
+            fs::rename(root.join("assets/video").join(&new_path), &original_video)?;
+            if let Some(srt) = &original_srt {
+                fs::rename(
+                    srt.with_file_name(format!("{}.srt", request.new_stem.trim())),
+                    srt,
+                )?;
+            }
+            Ok(())
+        })();
+        return match rollback {
+            Ok(_) => Err(format!(
+                "Không thể cập nhật playlist; đã hoàn tác đổi tên: {error}"
+            )),
+            Err(rollback) => Err(format!(
+                "Video đã đổi tên nhưng không thể cập nhật playlist hoặc hoàn tác: {error}; {rollback:#}"
+            )),
+        };
+    }
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn delete_video(root: String, relative_path: String) -> Result<LibraryMutationResult, String> {
+    if root.trim().is_empty() {
+        return Err("Chưa chọn thư mục dự án".to_owned());
+    }
+    let root = Path::new(root.trim());
+    delete_input_video(root, Path::new(&relative_path)).map_err(|error| format!("{error:#}"))?;
+    let videos = dubora_core::scan_videos(root).map_err(|error| format!("{error:#}"))?;
     Ok(LibraryMutationResult { videos })
 }
 
 #[tauri::command]
-pub fn delete_video(
-    app: AppHandle,
-    relative_path: String,
-) -> Result<LibraryMutationResult, String> {
-    let root = configured_project_root(&app)?;
-    delete_input_video(&root, Path::new(&relative_path)).map_err(|error| format!("{error:#}"))?;
-    let videos = dubora_core::scan_videos(&root).map_err(|error| format!("{error:#}"))?;
-    Ok(LibraryMutationResult { videos })
-}
-
-#[tauri::command]
-pub fn get_video_playback(app: AppHandle, relative_path: String) -> Result<VideoPlayback, String> {
-    let root = configured_project_root(&app)?;
+pub fn get_video_playback(root: String, relative_path: String) -> Result<VideoPlayback, String> {
+    if root.trim().is_empty() {
+        return Err("Chưa chọn thư mục dự án".to_owned());
+    }
+    let root = PathBuf::from(root.trim());
     let relative = Path::new(relative_path.trim());
     if relative.as_os_str().is_empty()
         || relative.is_absolute()
@@ -452,16 +534,6 @@ pub fn get_video_playback(app: AppHandle, relative_path: String) -> Result<Video
     })
 }
 
-fn configured_project_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let saved = read_config(&config_path(app)?)?;
-    if saved.project_root.trim().is_empty() {
-        return Err("Chưa chọn thư mục dự án".to_owned());
-    }
-    let root = PathBuf::from(saved.project_root.trim());
-    dubora_core::ensure_project_layout(&root).map_err(|error| format!("{error:#}"))?;
-    Ok(root)
-}
-
 #[tauri::command]
 pub async fn import_youtube(
     app: AppHandle,
@@ -481,9 +553,8 @@ fn import_youtube_blocking(
         return Err("Chỉ hỗ trợ link youtube.com hoặc youtu.be hợp lệ".to_owned());
     }
 
-    let saved = read_config(&config_path(app)?)?;
-    let root = PathBuf::from(saved.project_root.trim());
-    if saved.project_root.trim().is_empty() {
+    let root = PathBuf::from(request.root.trim());
+    if request.root.trim().is_empty() {
         return Err("Chọn và lưu thư mục dự án trước khi tải từ YouTube".to_owned());
     }
     dubora_core::ensure_project_layout(&root).map_err(|error| format!("{error:#}"))?;
@@ -709,6 +780,12 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     let saved = read_config(&config_path(&app)?)?;
     if saved.project_root.trim().is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
+    }
+    if saved.project_root.trim() != request.root.trim() {
+        return Err("Dự án đã đổi ở cửa sổ khác. Hãy tải lại thiết lập trước khi dub.".to_owned());
+    }
+    if saved != request.expected_config {
+        return Err("Thiết lập đã thay đổi ở cửa sổ khác. Hãy tải lại trước khi dub.".to_owned());
     }
     let live_enabled = saved.live_playback;
     if live_enabled && request.targets.is_empty() {
@@ -1188,6 +1265,11 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn read_config(path: &Path) -> Result<AppConfig, String> {
+    let _lock = lock_config(path)?;
+    read_config_unlocked(path)
+}
+
+fn read_config_unlocked(path: &Path) -> Result<AppConfig, String> {
     match fs::read(path) {
         Ok(contents) => serde_json::from_slice(&contents)
             .map_err(|error| format!("Không thể đọc {}: {error}", path.display())),
@@ -1196,12 +1278,82 @@ fn read_config(path: &Path) -> Result<AppConfig, String> {
     }
 }
 
+#[cfg(test)]
 fn write_config(path: &Path, config: &AppConfig) -> Result<(), String> {
+    let _lock = lock_config(path)?;
+    write_config_unlocked(path, config)
+}
+
+fn write_config_if_current(
+    path: &Path,
+    expected: &AppConfig,
+    config: &AppConfig,
+) -> Result<(), String> {
+    let _lock = lock_config(path)?;
+    if read_config_unlocked(path)? != *expected {
+        return Err("Thiết lập đã thay đổi ở cửa sổ khác. Hãy tải lại trước khi lưu.".to_owned());
+    }
+    write_config_unlocked(path, config)
+}
+
+fn lock_config(path: &Path) -> Result<fs::File, String> {
     fs::create_dir_all(path.parent().ok_or("Đường dẫn config không hợp lệ")?)
         .map_err(|error| format!("Không thể tạo thư mục config: {error}"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(|error| format!("Không thể mở khóa config: {error}"))?;
+    lock.lock()
+        .map_err(|error| format!("Không thể khóa config: {error}"))?;
+    Ok(lock)
+}
+
+fn write_config_unlocked(path: &Path, config: &AppConfig) -> Result<(), String> {
     let contents = serde_json::to_vec_pretty(config)
         .map_err(|error| format!("Không thể mã hóa config: {error}"))?;
-    fs::write(path, contents).map_err(|error| format!("Không thể lưu config: {error}"))
+    let temp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        NEXT_CONFIG_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|error| format!("Không thể lưu config: {error}"))?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&contents)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|error| format!("Không thể lưu config: {error}"))
+}
+
+fn update_deleted_playlists(
+    path: &Path,
+    root: &str,
+    paths: &[String],
+) -> Result<AppConfig, String> {
+    let _lock = lock_config(path)?;
+    let mut config = read_config_unlocked(path)?;
+    for playlist in &mut config.playlists {
+        if playlist.project_root == root {
+            playlist.video_paths.retain(|video| !paths.contains(video));
+        }
+    }
+    write_config_unlocked(path, &config)?;
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -1209,6 +1361,203 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn config_write_keeps_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("dubora-config-permissions-{unique}"));
+        let path = directory.join("config.json");
+        write_config(&path, &AppConfig::default()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        write_config(&path, &AppConfig::default()).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_config_write_restores_exact_original_filename() {
+        if let Some(directory) = std::env::var_os("DUBORA_TEST_RENAME_DIR") {
+            let directory = PathBuf::from(directory);
+            let root = directory.join("project");
+            let request = RenameVideoRequest {
+                root: root.to_string_lossy().into_owned(),
+                relative_path: " lesson.mp4".into(),
+                new_stem: "new".into(),
+            };
+            assert!(
+                rename_video_and_update_playlists(&directory.join("config.json"), &request)
+                    .is_err()
+            );
+            assert!(root.join("assets/video/ lesson.mp4").is_file());
+            assert!(root.join("assets/srt/ lesson.srt").is_file());
+            assert!(!root.join("assets/video/lesson.mp4").exists());
+            assert!(!root.join("assets/video/new.mp4").exists());
+            return;
+        }
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("dubora-rename-limit-{unique}"));
+        let root = directory.join("project");
+        fs::create_dir_all(root.join("assets/video")).unwrap();
+        fs::create_dir_all(root.join("assets/srt")).unwrap();
+        fs::write(root.join("assets/video/ lesson.mp4"), b"video").unwrap();
+        fs::write(root.join("assets/srt/ lesson.srt"), b"srt").unwrap();
+        let config = AppConfig {
+            azure_key: "x".repeat(16_384),
+            ..AppConfig::default()
+        };
+        write_config(&directory.join("config.json"), &config).unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let status = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 1; exec \"$1\" --exact \"$2\" --nocapture",
+                "sh",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env("DUBORA_TEST_RENAME_DIR", &directory)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_config_write_keeps_previous_contents() {
+        if let Some(directory) = std::env::var_os("DUBORA_TEST_CONFIG_DIR") {
+            let path = PathBuf::from(directory).join("config.json");
+            let before = fs::read(&path).unwrap();
+            let mut config = read_config(&path).unwrap();
+            config.azure_key = "x".repeat(16_384);
+            assert!(write_config(&path, &config).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+            return;
+        }
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("dubora-config-limit-{unique}"));
+        let path = directory.join("config.json");
+        write_config(&path, &AppConfig::default()).unwrap();
+        let test_name = std::thread::current().name().unwrap().to_owned();
+        let status = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 1; exec \"$1\" --exact \"$2\" --nocapture",
+                "sh",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(test_name)
+            .env("DUBORA_TEST_CONFIG_DIR", &directory)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rename_updates_only_matching_project_playlists_on_latest_config() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("dubora-rename-{unique}"));
+        let root = directory.join("project-a");
+        fs::create_dir_all(root.join("assets/video")).unwrap();
+        fs::create_dir_all(root.join("assets/srt")).unwrap();
+        fs::write(root.join("assets/video/old.mp4"), b"video").unwrap();
+        fs::write(root.join("assets/srt/old.srt"), b"srt").unwrap();
+        let root_text = root.to_string_lossy().into_owned();
+        let path = directory.join("config.json");
+        let config = AppConfig {
+            project_root: "project-b".into(),
+            playlists: vec![
+                Playlist {
+                    id: "a".into(),
+                    project_root: root_text.clone(),
+                    name: "A".into(),
+                    video_paths: vec!["old.mp4".into()],
+                },
+                Playlist {
+                    id: "b".into(),
+                    project_root: "project-b".into(),
+                    name: "B".into(),
+                    video_paths: vec!["old.mp4".into()],
+                },
+            ],
+            ..AppConfig::default()
+        };
+        write_config(&path, &config).unwrap();
+        let result = rename_video_and_update_playlists(
+            &path,
+            &RenameVideoRequest {
+                root: root_text,
+                relative_path: "old.mp4".into(),
+                new_stem: "new".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(result.project_root, "project-b");
+        assert_eq!(result.playlists[0].video_paths, ["new.mp4"]);
+        assert_eq!(result.playlists[1].video_paths, ["old.mp4"]);
+        assert!(root.join("assets/video/new.mp4").is_file());
+        assert!(root.join("assets/srt/new.srt").is_file());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn playlist_cleanup_reads_latest_config_under_lock() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("dubora-playlist-{unique}"));
+        let path = directory.join("config.json");
+        let mut config = AppConfig {
+            project_root: "project-a".into(),
+            playlists: vec![Playlist {
+                id: "p".into(),
+                project_root: "project-a".into(),
+                name: "test".into(),
+                video_paths: vec!["one.mp4".into(), "two.mp4".into()],
+            }],
+            ..AppConfig::default()
+        };
+        write_config(&path, &config).unwrap();
+        let guard = lock_config(&path).unwrap();
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            update_deleted_playlists(&worker_path, "project-a", &["one.mp4".into()]).unwrap()
+        });
+        config.project_root = "project-b".into();
+        config.azure_voice = "new-voice".into();
+        write_config_unlocked(&path, &config).unwrap();
+        drop(guard);
+        let updated = worker.join().unwrap();
+        assert_eq!(updated.project_root, "project-b");
+        assert_eq!(updated.azure_voice, "new-voice");
+        assert_eq!(updated.playlists[0].video_paths, ["two.mp4"]);
+        assert_eq!(read_config(&path).unwrap(), updated);
+        assert!(write_config_if_current(&path, &AppConfig::default(), &config).is_err());
+        assert_eq!(read_config(&path).unwrap(), updated);
+        write_config_if_current(&path, &updated, &config).unwrap();
+        assert_eq!(read_config(&path).unwrap(), config);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn config_defaults_and_round_trips() {
