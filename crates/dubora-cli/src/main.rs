@@ -220,10 +220,10 @@ async fn main() -> Result<()> {
         azure = azure.with_style(style)?;
     }
     let config = DubConfig {
+        vieneu: None,
         root,
         provider,
         azure: Some(azure),
-        korva: None,
         gemini: ai_config,
         ffmpeg: FfmpegPaths::resolve(None),
     };

@@ -19,10 +19,13 @@ on:
       - "scripts/prepare-ffmpeg-windows.ps1"
       - "scripts/prepare-ytdlp-windows.ps1"
       - "scripts/prepare-onnxruntime-windows.ps1"
+      - "scripts/prepare-sea-g2p-windows.ps1"
+      - "third_party/sea-g2p/**"
+      - "third_party/vieneu/**"
+      - "third_party/hound/**"
       - "scripts/verify-release-tag.sh"
       - "docs/releases/**"
       - "THIRD_PARTY_NOTICES.md"
-      - "third_party/korvatts/**"
       - ".github/workflows/build-windows.yml"
 
 permissions:
@@ -39,8 +42,6 @@ jobs:
         include:
           - arch: x64
             target: x86_64-pc-windows-msvc
-          - arch: x86
-            target: i686-pc-windows-msvc
 
     steps:
       - name: Checkout
@@ -81,17 +82,22 @@ jobs:
         shell: pwsh
         run: .\scripts\prepare-onnxruntime-windows.ps1 -Architecture ${{ matrix.arch }}
 
+      - name: Stage SEA-G2P
+        shell: pwsh
+        run: .\scripts\prepare-sea-g2p-windows.ps1
+
       - name: Verify bundled binary architectures
         shell: pwsh
         env:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
-          $expected = if ($env:BUILD_ARCH -eq 'x86') { 0x14c } else { 0x8664 }
+          $expected = 0x8664
           $files = @(
             'apps/desktop/src-tauri/resources/ffmpeg/ffmpeg.exe',
             'apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe',
             'apps/desktop/src-tauri/resources/yt-dlp/yt-dlp.exe',
-            'apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll'
+            'apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll',
+            'apps/desktop/src-tauri/resources/sea-g2p/sea_g2p_rs.dll'
           )
           foreach ($file in $files) {
             $stream = [System.IO.File]::OpenRead($file)
@@ -104,6 +110,19 @@ jobs:
               }
             } finally { $stream.Dispose() }
           }
+
+      - name: Test desktop configuration and VieNeu pipeline
+        shell: pwsh
+        run: |
+          $env:VIENEU_DOWNLOAD_SMOKE = "1"
+          $env:VIENEU_G2P = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/sea-g2p/sea_g2p_rs.dll"
+          $env:ORT_DYLIB_PATH = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll"
+          $env:DUBORA_FFMPEG = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/ffmpeg/ffmpeg.exe"
+          $env:DUBORA_FFPROBE = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe"
+          cargo test -p dubora-app --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p dubora-core --lib tts_vieneu::integration_tests::generates_segment_and_reuses_cache -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Tauri app (NSIS)
         env:
@@ -220,7 +239,7 @@ jobs:
 
           ### Mã nguồn bên thứ ba
 
-          - FFmpeg: https://github.com/GyanD/codexffmpeg/releases/tag/9.1 (x64), https://github.com/defisym/FFmpeg-Builds-Win32/releases/tag/autobuild-2026-11-28-19-44 (x86)
+          - FFmpeg: https://github.com/GyanD/codexffmpeg/releases/tag/9.1 (x64)
           - FFmpeg upstream: https://github.com/FFmpeg/FFmpeg
           - yt-dlp: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
           - Thông tin phiên bản và giấy phép: THIRD_PARTY_NOTICES.md trong tài sản release.
@@ -309,7 +328,7 @@ jobs:
           import glob, json, os
           from pathlib import Path
           platforms = {}
-          for arch, target in [('x64', 'windows-x86_64'), ('x86', 'windows-i686')]:
+          for arch, target in [('x64', 'windows-x86_64')]:
               paths = glob.glob(f'release-assets/Dubora-{arch}-installer-*.exe')
               if len(paths) != 1:
                   raise SystemExit(f'Expected one {arch} installer, found {len(paths)}')

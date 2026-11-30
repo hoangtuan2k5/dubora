@@ -64,7 +64,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -625,6 +626,32 @@ h1 {
 .config-panel > select,
 .config-panel > input[type="number"] {
   width: 100%;
+}
+
+.config-panel > .vieneu-input {
+  display: block;
+  min-height: 40px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--navy);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.config-panel > select.vieneu-input {
+  padding-right: 36px;
+}
+
+.config-panel > .vieneu-input:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.config-panel > .vieneu-action {
+  color: var(--text);
+  background: var(--panel-raised);
+  transition: border-color 150ms ease;
 }
 
 .gemini-key-editor {
@@ -1437,7 +1464,8 @@ h1 {
 }
 
 .media-controls select {
-  width: 58px;
+  min-width: 80px;
+  width: 80px;
   padding-left: 6px;
 }
 
@@ -3075,6 +3103,35 @@ button.guide-link:hover {
   .notice {
     margin-right: 16px;
     margin-left: 16px;
+  }
+}
+
+.config-panel > select.vieneu-input,
+.select-wrap select,
+.hub-playlist-actions select,
+.library-tools select,
+.media-controls select,
+.youtube-import select,
+.natural-mode select {
+  appearance: none;
+  padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 15px center, right 10px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+
+@media (forced-colors: active) {
+  .config-panel > select.vieneu-input,
+  .select-wrap select,
+  .hub-playlist-actions select,
+  .library-tools select,
+  .media-controls select,
+  .youtube-import select,
+  .natural-mode select {
+    appearance: auto;
+    background-image: none;
   }
 }
 

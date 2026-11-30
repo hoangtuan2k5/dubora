@@ -10,9 +10,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use dubora_core::ffmpeg::FfmpegPaths;
 use dubora_core::srt::parse_srt;
+mod support;
+
 use dubora_core::{
-    DubConfig, DubOptions, GeminiConfig, KorvaConfig, ProgressEvent, ProgressReporter, Provider,
-    create_dubs, ensure_project_layout,
+    DubConfig, DubOptions, GeminiConfig, ProgressEvent, ProgressReporter, Provider, create_dubs,
+    ensure_project_layout,
 };
 
 struct Reporter;
@@ -21,29 +23,14 @@ impl ProgressReporter for Reporter {
 }
 
 #[tokio::test]
-#[ignore = "requires a downloaded KorvaTTS model, ONNX Runtime and FFmpeg"]
+#[ignore = "requires VieNeu Nano assets, SEA-G2P, ONNX Runtime and FFmpeg"]
 async fn translation_recovers_from_small_model_output_and_builds_video() -> Result<()> {
-    let model = std::env::var("DUBORA_KORVA_TEST_MODEL")?;
-    let runtime = std::env::var("ORT_DYLIB_PATH")?;
     let root = std::env::temp_dir().join(format!(
         "dubora-ai-pipeline-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
     ensure_project_layout(&root)?;
-    let asset_dir = root.join("work/.models/korvatts-e5c8c218e93c1d8daa53bfe0e62b8fbc5a5e991d");
-    for name in [
-        "onnx/duration_predictor.onnx",
-        "onnx/text_encoder.onnx",
-        "onnx/vector_estimator.onnx",
-        "onnx/vocoder.onnx",
-        "onnx/tts.json",
-        "onnx/unicode_indexer.json",
-        "voice_styles/hoang_nam.json",
-    ] {
-        let target = asset_dir.join(name);
-        fs::create_dir_all(target.parent().unwrap())?;
-        std::os::unix::fs::symlink(Path::new(&model).join(name), target)?;
-    }
+    support::seed_vieneu(&root, &[])?;
     let video = root.join("assets/video/lesson.mp4");
     let status = Command::new("ffmpeg")
         .args([
@@ -141,14 +128,9 @@ async fn translation_recovers_from_small_model_output_and_builds_video() -> Resu
 
     let config = DubConfig {
         root: root.clone(),
-        provider: Provider::Korva,
+        provider: Provider::Vieneu,
         azure: None,
-        korva: Some(KorvaConfig {
-            voice: "hoang_nam".into(),
-            workers: 1,
-            steps: 16,
-            runtime_path: Some(runtime.into()),
-        }),
+        vieneu: Some(support::config()?),
         gemini: Some(GeminiConfig::openai_compatible(
             &base,
             "nim/test-model",

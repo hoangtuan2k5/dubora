@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://fonts.googleapis.com https://fonts.gstatic.com; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:",
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://fonts.googleapis.com https://fonts.gstatic.com; img-src 'self' asset: http://asset.localhost data:; media-src 'self' blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:",
       "assetProtocol": {
         "enable": true,
         "scope": [
@@ -58,9 +58,11 @@
       "resources/ffmpeg/*": "ffmpeg/",
       "resources/yt-dlp/*": "yt-dlp/",
       "resources/onnxruntime/*": "onnxruntime/",
+      "resources/sea-g2p/*": "sea-g2p/",
+      "../../../third_party/sea-g2p/LICENSE": "third_party/sea-g2p/LICENSE",
+      "../../../third_party/vieneu/LICENSE": "third_party/vieneu/LICENSE",
+      "../../../third_party/hound/LICENSE": "third_party/hound/LICENSE",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
-      "../../../third_party/korvatts/LICENSE": "third_party/korvatts/LICENSE",
-      "../../../third_party/korvatts/NOTICE": "third_party/korvatts/NOTICE",
       "../../../LICENSE": "LICENSE"
     },
     "windows": {

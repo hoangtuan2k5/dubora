@@ -11,6 +11,16 @@ heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
 
 ## [Unreleased]
 
+### Added
+
+- Generate speech locally with VieNeu Nano, with 11 voices, favorites, voice preview, and 8–32 inference steps.
+
+### Changed
+
+- Replace KorvaTTS with VieNeu Nano in desktop settings; existing Korva selections migrate to the default VieNeu voice without deleting model caches.
+- Build new Windows installers for x64 only.
+- Replace `KorvaConfig` and the `Korva` provider with `VieNeuConfig` and `Vieneu` in the Rust core API. This is a breaking change for core library callers.
+
 ## [2.0.2] - 2026-11-30
 
 ### Changed

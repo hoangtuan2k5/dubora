@@ -18,8 +18,8 @@ pub mod sync_timeline;
 pub mod translate_gemini;
 pub mod tts_azure;
 pub mod tts_cache;
-pub mod tts_korva;
-mod tts_korva_backend;
+pub mod tts_vieneu;
+mod tts_vieneu_backend;
 pub mod utterance;
 pub mod youtube;
 
@@ -27,7 +27,7 @@ pub use azure_voices::{
     AzureVoice, CapabilityState, VoiceCapabilities, VoiceModelFamily, list_azure_voices,
 };
 pub use config::{
-    AZURE_VOICE, AzureConfig, DubConfig, DubOptions, GeminiConfig, KorvaConfig, Provider,
+    AZURE_VOICE, AzureConfig, DubConfig, DubOptions, GeminiConfig, Provider,
     RECOMMENDED_AZURE_VOICES, SourceTiming,
 };
 pub use orchestrator::{VideoInfo, create_dubs, scan_videos};
@@ -37,3 +37,4 @@ pub use paths::{
 };
 pub use progress::{ProgressEvent, ProgressReporter, Stage};
 pub use speech_plan::NaturalMode;
+pub use tts_vieneu::VieNeuConfig;

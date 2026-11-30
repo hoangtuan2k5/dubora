@@ -31,6 +31,7 @@ pub fn run() {
             commands::import_youtube,
             commands::list_voices,
             commands::default_azure_voice,
+            commands::preview_vieneu,
             commands::start_dub,
             commands::cancel_dub,
             commands::get_ffmpeg_status,
