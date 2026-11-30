@@ -25,7 +25,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
         working-directory: apps/desktop
-      - run: npm run tauri build -- --bundles deb,rpm
+      - run: npm run tauri build -- --bundles deb,rpm --config src-tauri/tauri.linux.conf.json
         working-directory: apps/desktop
       - uses: actions/upload-artifact@v4
         with:
