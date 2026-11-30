@@ -22,10 +22,10 @@ on:
       - "scripts/prepare-sea-g2p-windows.ps1"
       - "third_party/sea-g2p/**"
       - "third_party/vieneu/**"
+      - "third_party/hound/**"
       - "scripts/verify-release-tag.sh"
       - "docs/releases/**"
       - "THIRD_PARTY_NOTICES.md"
-      - "third_party/korvatts/**"
       - ".github/workflows/build-windows.yml"
 
 permissions:

@@ -9,7 +9,7 @@ with sync_playwright() as p:
       window.testVideos = ['one.mp4', 'two.mp4', 'three.mp4'].map(relativePath => ({relativePath, hasSrt:true, hasOutput:true, addedAt:1}));
       window.scanRoots = [];
       window.deleteRoots = [];
-      window.testConfig = { projectRoot:'/project', azureKey:'key', azureRegion:'southeastasia', azureVoice:'voice', azureVoiceStyle:'', ttsProvider:'azure', korvaVoice:'hoang_nam', korvaWorkers:2, korvaSteps:16, livePlayback:false, geminiKeys:'', aiProvider:'gemini', geminiModel:'model', aiBaseUrl:'', aiModel:'', aiApiKey:'', playlists:[{id:'p',projectRoot:'/project',name:'Test',videoPaths:['one.mp4','two.mp4','three.mp4']}] };
+      window.testConfig = { projectRoot:'/project', azureKey:'key', azureRegion:'southeastasia', azureVoice:'voice', azureVoiceStyle:'', ttsProvider:'azure', vieneuVoice:'Hữu Quân', vieneuSteps:16, vieneuFavorites:[], livePlayback:false, geminiKeys:'', aiProvider:'gemini', geminiModel:'model', aiBaseUrl:'', aiModel:'', aiApiKey:'', playlists:[{id:'p',projectRoot:'/project',name:'Test',videoPaths:['one.mp4','two.mp4','three.mp4']}] };
       window.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback: () => {}, convertFileSrc: () => 'data:video/mp4;base64,', invoke: async (cmd,args) => {
         if(cmd==='get_config') return window.testConfig;
         if(cmd==='get_ffmpeg_status') return {ready:true,path:'ffmpeg',message:'OK'};

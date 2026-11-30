@@ -12,9 +12,6 @@ export type AppConfig = {
   /** Optional expressive style supported by the selected Azure voice. */
   azureVoiceStyle: string;
   ttsProvider: "azure" | "vieneu";
-  korvaVoice: string;
-  korvaWorkers: number;
-  korvaSteps: number;
   vieneuVoice: string;
   vieneuSteps: number;
   vieneuFavorites: string[];

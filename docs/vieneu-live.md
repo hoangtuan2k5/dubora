@@ -1,14 +1,12 @@
-# KorvaTTS and live playback
+# VieNeu Nano and live playback
 
-In desktop settings, select **KorvaTTS** to generate Vietnamese speech locally
-without an Azure key. The first use downloads approximately 380 MiB of model
+In desktop settings, select **VieNeu Nano** to generate Vietnamese speech locally
+without an Azure key. The first use downloads approximately 330 MiB of model
 files from Hugging Face into `<project root>/work/.models/`; subsequent runs
 reuse them. Dubora pins and verifies each file with SHA-256. An internet
 connection is needed for the initial download.
 
-Select a voice, 1–8 simultaneous segments, and 16–32 inference steps. More
-workers can use substantially more memory and do not always improve speed.
-The default is two workers and 16 steps. Natural Voice currently requires Azure;
+Select any of the 11 preset voices and 8–32 inference steps. The default is 16 steps. Favorite voices are saved in settings, and the preview button generates the selected voice with the selected step count. Natural Voice currently requires Azure;
 subtitle translation still requires the configured AI provider.
 
 Enable live playback in settings to watch the source video while its voice
@@ -33,5 +31,5 @@ original audio bed is played quietly during preview.
 
 The Windows installer bundles ONNX Runtime. For a Linux development build,
 install a compatible ONNX Runtime 1.22 library and set `ORT_DYLIB_PATH` to
-its full path before starting Dubora. The desktop setting currently does not
+its full path; set `VIENEU_G2P` to the SEA-G2P native library before starting Dubora. The desktop setting currently does not
 change the Linux CLI provider.

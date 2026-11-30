@@ -327,7 +327,17 @@ pub async fn generate_all_tts(
         let target = output.join(format!("seg_{}.mp3", segment.index));
         let wav = output.join(format!("seg_{}.pending.wav", segment.index));
         let encoded = output.join(format!("seg_{}.pending.mp3", segment.index));
-        supertonic_core::write_wav_file(&wav, &samples, 24000)?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 24000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec)?;
+        for sample in &samples {
+            writer.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+        }
+        writer.finalize()?;
         let mut command = ffmpeg.ffmpeg_command();
         command
             .args(["-y", "-i"])
@@ -449,7 +459,6 @@ mod integration_tests {
             root: root.clone(),
             provider: crate::Provider::Vieneu,
             azure: None,
-            korva: None,
             vieneu: Some(config),
             gemini: None,
             ffmpeg: ffmpeg.clone(),

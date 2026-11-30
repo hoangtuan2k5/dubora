@@ -61,9 +61,8 @@
       "resources/sea-g2p/*": "sea-g2p/",
       "../../../third_party/sea-g2p/LICENSE": "third_party/sea-g2p/LICENSE",
       "../../../third_party/vieneu/LICENSE": "third_party/vieneu/LICENSE",
+      "../../../third_party/hound/LICENSE": "third_party/hound/LICENSE",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
-      "../../../third_party/korvatts/LICENSE": "third_party/korvatts/LICENSE",
-      "../../../third_party/korvatts/NOTICE": "third_party/korvatts/NOTICE",
       "../../../LICENSE": "LICENSE"
     },
     "windows": {

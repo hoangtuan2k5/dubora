@@ -574,20 +574,11 @@ pub async fn create_dubs(
     if config.provider == Provider::Edge {
         bail!("Edge TTS is not available in the Rust MVP; use --provider azure");
     }
-    if matches!(config.provider, Provider::Korva | Provider::Vieneu)
-        && options.natural_mode.is_some()
-    {
+    if config.provider == Provider::Vieneu && options.natural_mode.is_some() {
         bail!("Natural Voice currently requires Azure Speech");
     }
     if progress.live_enabled() && options.natural_mode.is_some() {
         bail!("Live playback currently requires standard voice generation");
-    }
-    if config.provider == Provider::Korva {
-        config
-            .korva
-            .as_ref()
-            .context("Missing KorvaTTS settings")?
-            .validate()?;
     }
     if config.provider == Provider::Vieneu {
         config
@@ -1165,19 +1156,6 @@ async fn create_dub_for_video(
                 generate_all_tts(azure, &config.ffmpeg, &vi_srt, &tts_dir, &label, progress)
                     .await?;
             }
-            Provider::Korva => {
-                let korva = config.korva.as_ref().context("Missing KorvaTTS settings")?;
-                crate::tts_korva::generate_all_tts(
-                    korva,
-                    &config.root,
-                    &config.ffmpeg,
-                    &vi_srt,
-                    &tts_dir,
-                    &label,
-                    progress,
-                )
-                .await?;
-            }
             Provider::Vieneu => {
                 let vieneu = config.vieneu.as_ref().context("Missing VieNeu settings")?;
                 crate::tts_vieneu::generate_all_tts(
@@ -1430,18 +1408,6 @@ fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
             .as_ref()
             .map(|azure| format!("azure:{}:{}", azure.voice, azure.style))
             .unwrap_or_default(),
-        Provider::Korva => config
-            .korva
-            .as_ref()
-            .map(|korva| {
-                format!(
-                    "korva:{}:{}:{}",
-                    crate::tts_korva::REVISION,
-                    korva.voice,
-                    korva.steps
-                )
-            })
-            .unwrap_or_default(),
         Provider::Vieneu => config
             .vieneu
             .as_ref()
@@ -1629,32 +1595,26 @@ mod tests {
     #[test]
     fn output_identity_changes_with_voice_provider_steps_and_options() {
         let mut config = DubConfig {
-            vieneu: None,
             root: PathBuf::from("test"),
-            provider: Provider::Korva,
+            provider: Provider::Vieneu,
             azure: None,
-            korva: Some(crate::config::KorvaConfig {
-                voice: "hoang_nam".into(),
-                workers: 2,
+            vieneu: Some(crate::tts_vieneu::VieNeuConfig {
+                voice: "Hữu Quân".into(),
                 steps: 16,
-                runtime_path: None,
+                runtime_path: PathBuf::from("runtime"),
+                g2p_path: PathBuf::from("g2p"),
             }),
             gemini: None,
             ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
         };
         let initial = output_settings_identity(&config, DubOptions::default());
-        config.korva.as_mut().unwrap().workers = 4;
-        assert_eq!(
-            initial,
-            output_settings_identity(&config, DubOptions::default())
-        );
-        config.korva.as_mut().unwrap().steps = 17;
+        config.vieneu.as_mut().unwrap().steps = 17;
         assert_ne!(
             initial,
             output_settings_identity(&config, DubOptions::default())
         );
-        config.korva.as_mut().unwrap().steps = 16;
-        config.korva.as_mut().unwrap().voice = "khanh_vy".into();
+        config.vieneu.as_mut().unwrap().steps = 16;
+        config.vieneu.as_mut().unwrap().voice = "Mỹ Duyên".into();
         assert_ne!(
             initial,
             output_settings_identity(&config, DubOptions::default())

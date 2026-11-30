@@ -12,12 +12,12 @@ use anyhow::{Context, Result};
 use dubora_core::build_audio::{LiveAudioClip, build_live_clip};
 use dubora_core::ffmpeg::FfmpegPaths;
 use dubora_core::srt::{SrtSegment, parse_srt, time_to_seconds};
-use dubora_core::{
-    DubConfig, DubOptions, KorvaConfig, ProgressEvent, ProgressReporter, Provider, Stage,
-    create_dubs, ensure_project_layout,
-};
+mod support;
 
-const REVISION: &str = "e5c8c218e93c1d8daa53bfe0e62b8fbc5a5e991d";
+use dubora_core::{
+    DubConfig, DubOptions, ProgressEvent, ProgressReporter, Provider, Stage, create_dubs,
+    ensure_project_layout,
+};
 
 #[derive(Default)]
 struct Preview {
@@ -50,13 +50,13 @@ impl ProgressReporter for Reporter {
         }
         if event
             .message
-            .contains("Downloading KorvaTTS model: voice_styles/hoang_nam.json")
+            .contains("Downloading VieNeu Nano: voices.json")
         {
             self.downloaded_voice.store(true, Ordering::Release);
         }
         if event
             .message
-            .contains("Downloading KorvaTTS model: onnx/duration_predictor.onnx")
+            .contains("Downloading VieNeu Nano: duration_predictor.onnx")
         {
             self.downloaded_model.store(true, Ordering::Release);
         }
@@ -141,35 +141,19 @@ async fn wait_for_generation(
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("KorvaTTS did not finish generating")??;
+    .context("VieNeu Nano did not finish generating")??;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires a downloaded KorvaTTS model, ONNX Runtime and FFmpeg"]
+#[ignore = "requires VieNeu Nano assets, SEA-G2P, ONNX Runtime and FFmpeg"]
 async fn live_waits_for_save_choice_and_preserves_previous_output() -> Result<()> {
-    let model = PathBuf::from(std::env::var("DUBORA_KORVA_TEST_MODEL")?);
-    let runtime = PathBuf::from(std::env::var("ORT_DYLIB_PATH")?);
     let root = std::env::temp_dir().join(format!(
-        "dubora-korva-test-{}",
+        "dubora-vieneu-test-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
     ensure_project_layout(&root)?;
-    let model_dir = root.join("work/.models");
-    let asset_dir = model_dir.join(format!("korvatts-{REVISION}"));
-    fs::create_dir_all(asset_dir.join("onnx"))?;
-    for name in [
-        "text_encoder.onnx",
-        "vector_estimator.onnx",
-        "vocoder.onnx",
-        "tts.json",
-        "unicode_indexer.json",
-    ] {
-        std::os::unix::fs::symlink(
-            model.join("onnx").join(name),
-            asset_dir.join("onnx").join(name),
-        )?;
-    }
+    support::seed_vieneu(&root, &["voices.json", "duration_predictor.onnx"])?;
     let video = root.join("assets/video/lesson.mp4");
     let status = Command::new("ffmpeg")
         .args([
@@ -195,16 +179,10 @@ async fn live_waits_for_save_choice_and_preserves_previous_output() -> Result<()
     fs::write(&output, b"previous video")?;
     fs::write(&subtitle, b"previous subtitle")?;
     let config = DubConfig {
-        vieneu: None,
         root: root.clone(),
-        provider: Provider::Korva,
+        provider: Provider::Vieneu,
         azure: None,
-        korva: Some(KorvaConfig {
-            voice: "hoang_nam".into(),
-            workers: 2,
-            steps: 16,
-            runtime_path: Some(runtime),
-        }),
+        vieneu: Some(support::config()?),
         gemini: None,
         ffmpeg: FfmpegPaths::resolve(None),
     };

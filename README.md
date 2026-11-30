@@ -39,7 +39,7 @@ Quy trình xử lý:
    Natural Voice gộp câu hoàn chỉnh và đặt thời gian theo lời nói đã render;
    pipeline cũ sao chép phụ đề tiếng Việt đã làm sạch.
 
-VieNeu Nano tải model khi dùng lần đầu; người dùng có thể chọn giọng, lưu yêu thích, chọn 8–32 bước và nghe thử trong Thiết lập.
+VieNeu Nano tải model khi dùng lần đầu; người dùng có thể chọn giọng, lưu yêu thích, chọn 8–32 bước và nghe thử trong Thiết lập. Xem [hướng dẫn giọng và xem trực tiếp](docs/vieneu-live.md).
 
 Bản Rust dùng chung một pipeline cho:
 
@@ -55,7 +55,7 @@ gốc vẫn giữ vai trò entry point tương thích, nên các lệnh như
 
 Yêu cầu:
 
-- Rust 1.88 trở lên.
+- Rust 1.90 trở lên.
 - FFmpeg và FFprobe có trong `PATH`.
 - FFmpeg có filter âm thanh `rubberband`.
 - `yt-dlp` có trong `PATH` nếu cần nhập video và phụ đề từ YouTube.

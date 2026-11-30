@@ -11,10 +11,9 @@ use dubora_core::paths::{companion_output_srt, find_matching_srt, output_path};
 use dubora_core::srt::{parse_srt, time_to_seconds};
 use dubora_core::youtube::select_subtitle_language;
 use dubora_core::{
-    AZURE_VOICE, AzureConfig, AzureVoice, DubConfig, DubOptions, GeminiConfig, KorvaConfig,
-    NaturalMode, ProgressEvent, ProgressReporter, Provider, SourceTiming, Stage, VideoInfo,
-    create_dubs, delete_input_video, list_azure_voices, rename_input_video,
-    repair_adjacent_youtube_subtitles,
+    AZURE_VOICE, AzureConfig, AzureVoice, DubConfig, DubOptions, GeminiConfig, NaturalMode,
+    ProgressEvent, ProgressReporter, Provider, SourceTiming, Stage, VideoInfo, create_dubs,
+    delete_input_video, list_azure_voices, rename_input_video, repair_adjacent_youtube_subtitles,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -70,9 +69,6 @@ pub struct AppConfig {
     /// Optional expressive style supported by the selected Azure voice.
     pub azure_voice_style: String,
     pub tts_provider: String,
-    pub korva_voice: String,
-    pub korva_workers: usize,
-    pub korva_steps: usize,
     pub vieneu_voice: String,
     pub vieneu_steps: usize,
     pub vieneu_favorites: Vec<String>,
@@ -104,9 +100,6 @@ impl Default for AppConfig {
             azure_voice: AZURE_VOICE.to_owned(),
             azure_voice_style: String::new(),
             tts_provider: "azure".to_owned(),
-            korva_voice: "hoang_nam".to_owned(),
-            korva_workers: 2,
-            korva_steps: 16,
             vieneu_voice: "Hữu Quân".to_owned(),
             vieneu_steps: 16,
             vieneu_favorites: Vec::new(),
@@ -369,17 +362,9 @@ pub fn save_config(
     if root.is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
     }
-    if !matches!(config.tts_provider.as_str(), "azure" | "korva" | "vieneu") {
+    if !matches!(config.tts_provider.as_str(), "azure" | "vieneu") {
         return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned());
     }
-    KorvaConfig {
-        voice: config.korva_voice.clone(),
-        workers: config.korva_workers,
-        steps: config.korva_steps,
-        runtime_path: None,
-    }
-    .validate()
-    .map_err(|error| format!("{error:#}"))?;
     dubora_core::tts_vieneu::validate_voice_and_steps(&config.vieneu_voice, config.vieneu_steps)
         .map_err(|e| format!("{e:#}"))?;
     if config
@@ -880,11 +865,10 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     let resource_dir = app.path().resource_dir().ok();
     let provider = match saved.tts_provider.as_str() {
         "azure" => Provider::Azure,
-        "korva" => Provider::Korva,
         "vieneu" => Provider::Vieneu,
         _ => return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned()),
     };
-    if matches!(provider, Provider::Korva | Provider::Vieneu) && request.natural_voice {
+    if provider == Provider::Vieneu && request.natural_voice {
         return Err(
             "Natural Voice hiện cần Azure Speech; hãy tắt tùy chọn này khi dùng giọng cục bộ."
                 .to_owned(),
@@ -900,29 +884,10 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     } else {
         None
     };
-    let korva = if provider == Provider::Korva {
-        let config = KorvaConfig {
-            voice: saved.korva_voice,
-            workers: saved.korva_workers,
-            steps: saved.korva_steps,
-            runtime_path: if cfg!(target_os = "windows") {
-                resource_dir
-                    .as_ref()
-                    .map(|dir| dir.join("onnxruntime/onnxruntime.dll"))
-            } else {
-                None
-            },
-        };
-        config.validate().map_err(|error| format!("{error:#}"))?;
-        Some(config)
-    } else {
-        None
-    };
     let config = DubConfig {
         root,
         provider,
         azure,
-        korva,
         vieneu: if provider == Provider::Vieneu {
             Some(vieneu_config(&app, saved.vieneu_voice, saved.vieneu_steps)?)
         } else {
@@ -1665,9 +1630,6 @@ mod tests {
             azure_voice: AZURE_VOICE.to_owned(),
             azure_voice_style: "chat".to_owned(),
             tts_provider: "vieneu".to_owned(),
-            korva_voice: "khanh_vy".to_owned(),
-            korva_workers: 3,
-            korva_steps: 24,
             vieneu_voice: "Mỹ Duyên".to_owned(),
             vieneu_steps: 24,
             vieneu_favorites: vec!["Mỹ Duyên".to_owned()],
@@ -1692,8 +1654,6 @@ mod tests {
         assert!(loaded.azure_voice_style.is_empty());
         assert_eq!(loaded.ai_provider, "gemini");
         assert_eq!(loaded.tts_provider, "azure");
-        assert_eq!(loaded.korva_workers, 2);
-        assert_eq!(loaded.korva_steps, 16);
         fs::write(&legacy_path, br#"{"ttsProvider":"korva"}"#).unwrap();
         assert_eq!(read_config(&legacy_path).unwrap().tts_provider, "vieneu");
         assert!(!loaded.live_playback);

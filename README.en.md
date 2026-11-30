@@ -39,7 +39,7 @@ The pipeline:
    Natural Voice groups complete sentences and times them to rendered speech; the legacy pipeline
    copies the cleaned Vietnamese SRT.
 
-VieNeu Nano downloads its model on first use. Settings let users choose a voice, save favorites, select 8–32 steps, and preview speech.
+VieNeu Nano downloads its model on first use. Settings let users choose a voice, save favorites, select 8–32 steps, and preview speech. See [voice and live playback](docs/vieneu-live.md).
 
 The Rust implementation ships one shared pipeline through:
 
@@ -55,7 +55,7 @@ files remain as compatibility entry points, so existing commands such as
 
 Prerequisites:
 
-- Rust 1.88+
+- Rust 1.90+
 - FFmpeg and FFprobe available in `PATH`
 - FFmpeg must include the `rubberband` audio filter
 - `yt-dlp` available in `PATH` to import a YouTube video and its subtitle
