@@ -10,7 +10,7 @@ To prepare a release, update the version in `Cargo.toml`, `Cargo.lock`,
 `apps/desktop/package.json`, `apps/desktop/package-lock.json`, and
 `apps/desktop/src-tauri/tauri.conf.json`; add the dated changelog section and
 Vietnamese release notes. The workflow rejects mismatched versions. Changes
-under `Unreleased` do not create a release. A version tagged on a different
+under `Chưa phát hành` do not create a release. A version tagged on a different
 commit is skipped; change the version instead of moving its tag.
 
 The workflow requires the repository Actions secrets `RELEASE_GPG_PRIVATE_KEY`

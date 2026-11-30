@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 VERSION_HEADING = re.compile(
-    r"^## \[((?:Unreleased)|(\d+\.\d+\.\d+))\](?:\s+-\s+(\d{4}-\d{2}-\d{2}))?\s*$"
+    r"^## \[((?:Unreleased|Chưa phát hành)|(\d+\.\d+\.\d+))\](?:\s+-\s+(\d{4}-\d{2}-\d{2}))?\s*$"
 )
 
 
@@ -44,7 +44,7 @@ def parse_changelog(text: str) -> list[dict[str, str | None]]:
 def latest_release(sections: list[dict[str, str | None]]) -> dict[str, str | None]:
     for section in sections:
         version = section["version"]
-        if version and version != "Unreleased" and re.fullmatch(r"\d+\.\d+\.\d+", version):
+        if version and re.fullmatch(r"\d+\.\d+\.\d+", version):
             if not (section.get("notes") or "").strip():
                 raise SystemExit(f"CHANGELOG section [{version}] has no notes")
             if not section.get("date"):

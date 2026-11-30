@@ -12,6 +12,27 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/sign-release-tag.sh"
 
 
 class ReleaseTagTest(unittest.TestCase):
+    def test_changelog_ignores_pending_notes_in_both_languages(self):
+        script = SCRIPT.parents[1] / "scripts/changelog-release.py"
+        with tempfile.TemporaryDirectory(prefix="dubora-changelog-") as temp:
+            changelog = Path(temp) / "CHANGELOG.md"
+            for heading in ("Chưa phát hành", "Unreleased"):
+                changelog.write_text(
+                    f"## [{heading}]\n\nChưa đưa vào bản phát hành.\n\n"
+                    f"## [2.0.2] - 2026-11-30\n\n### Sửa lỗi\n\nĐã sửa.\n\n"
+                    f"## [{heading}]\n\nKhông thuộc bản 2.0.2.\n",
+                    encoding="utf-8",
+                )
+                version = subprocess.check_output(
+                    [sys.executable, str(script), "version", str(changelog)], text=True
+                ).strip()
+                notes = subprocess.check_output(
+                    [sys.executable, str(script), "notes", str(changelog)], text=True
+                )
+                self.assertEqual(version, "2.0.2")
+                self.assertIn("Đã sửa.", notes)
+                self.assertNotIn("Không thuộc", notes)
+
     @unittest.skipUnless(shutil.which("python3.11"), "requires Python 3.11 for tomllib")
     def test_release_metadata_rejects_mismatched_application_versions(self):
         project = SCRIPT.parents[1]
@@ -36,7 +57,7 @@ class ReleaseTagTest(unittest.TestCase):
             subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,
                            env=env, check=True, capture_output=True, text=True)
             self.assertIn(f"tag=v{version}", (root / "output").read_text())
-            self.assertIn("## Changelog", (root / "release-notes.md").read_text())
+            self.assertIn("## Nhật ký thay đổi", (root / "release-notes.md").read_text())
             package = root / "apps/desktop/package.json"
             package.write_text(package.read_text().replace(f'"version": "{version}"', '"version": "999.999.999"', 1))
             mismatch = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], cwd=root,

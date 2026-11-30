@@ -1,197 +1,231 @@
-# Changelog
+# Nhật ký thay đổi
 
-All notable changes to Dubora are documented in this file.
+Tài liệu này ghi lại những thay đổi đáng chú ý của Dubora.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Nội dung được trình bày theo [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+và dự án tuân theo [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The Windows release workflow reads the **latest numbered section** below for the
-GitHub Release tag (`vMAJOR.MINOR.PATCH`) and release notes. Add a new version
-heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
+Quy trình phát hành Windows đọc **mục phiên bản có số mới nhất** bên dưới để
+đặt thẻ GitHub Release (`vMAJOR.MINOR.PATCH`) và lấy ghi chú phát hành. Thêm
+mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` được bỏ qua.
 
-## [Unreleased]
+## [Chưa phát hành]
 
-### Added
+### Tính năng mới
 
-- Generate speech locally with VieNeu Nano, with 11 voices, favorites, voice preview, and 8–32 inference steps.
+- Tạo giọng nói trên máy bằng VieNeu Nano, với 11 giọng, giọng yêu thích,
+  nghe thử và tùy chọn từ 8 đến 32 bước tạo giọng.
 
-### Changed
+### Thay đổi
 
-- Replace KorvaTTS with VieNeu Nano in desktop settings; existing Korva selections migrate to the default VieNeu voice without deleting model caches.
-- Build new Windows installers for x64 only.
-- Replace `KorvaConfig` and the `Korva` provider with `VieNeuConfig` and `Vieneu` in the Rust core API. This is a breaking change for core library callers.
+- Thay KorvaTTS bằng VieNeu Nano trong thiết lập máy tính; lựa chọn Korva cũ
+  được chuyển sang giọng VieNeu mặc định mà không xóa dữ liệu mô hình đã lưu.
+- Chỉ tạo bộ cài Windows mới cho máy 64-bit (x64).
+- Thay `KorvaConfig` và nhà cung cấp `Korva` bằng `VieNeuConfig` và `Vieneu`
+  trong API lõi Rust. Đây là thay đổi không tương thích đối với mã gọi thư viện.
 
 ## [2.0.2] - 2026-11-30
 
-### Changed
+### Thay đổi
 
-- Select and delete multiple library videos from list or grid view, and collapse the job monitor.
-- Keep library operations bound to the displayed project and protect configuration updates between windows.
+- Chọn và xóa nhiều video trong thư viện ở dạng danh sách hoặc lưới, và thu gọn
+  bảng theo dõi tác vụ.
+- Giữ thao tác thư viện gắn với dự án đang hiển thị và bảo vệ việc cập nhật cấu
+  hình giữa các cửa sổ.
 
-### Fixed
+### Sửa lỗi
 
-- Show the full YouTube quality label and correct the progress display.
+- Hiển thị đầy đủ nhãn chất lượng YouTube và sửa phần hiển thị tiến độ.
 
 ## [2.0.1] - 2026-11-29
 
-### Changed
+### Thay đổi
 
-- Organize desktop settings into four sections under the existing navigation.
-- Preload upcoming speech clips to reduce pauses during live playback.
+- Sắp xếp thiết lập ứng dụng thành bốn mục trong hệ thống điều hướng hiện có.
+- Tải trước các đoạn giọng sắp phát để giảm gián đoạn khi xem trực tiếp.
 
-### Fixed
+### Sửa lỗi
 
-- Support FFmpeg versions that replace the filter_complex_script option.
+- Hỗ trợ các phiên bản FFmpeg thay thế tùy chọn `filter_complex_script`.
 
 ## [2.0.0] - 2026-11-29
 
-### Added
+### Tính năng mới
 
-- Generate speech locally with KorvaTTS, configurable voice, workers, and inference steps.
-- Preview dubbing while segments are generated, with buffering and a choice to save or stop.
+- Tạo giọng nói trên máy bằng KorvaTTS, có thể chọn giọng, số luồng xử lý và
+  số bước tạo giọng.
+- Xem lồng tiếng trong khi các đoạn giọng đang được tạo, có đệm và lựa chọn lưu
+  hoặc dừng.
 
-### Changed
+### Thay đổi
 
-- Track output settings so changing the TTS provider, voice, or steps rebuilds the video.
-- Require a verified signed tag before publishing a Windows release.
-- Add `KorvaConfig` to `DubConfig` and a `Korva` provider variant. This is a breaking change for Rust core library callers.
+- Theo dõi thiết lập đầu ra để tạo lại video khi đổi nhà cung cấp giọng nói,
+  giọng hoặc số bước.
+- Yêu cầu thẻ có chữ ký đã được xác minh trước khi phát hành bản Windows.
+- Thêm `KorvaConfig` vào `DubConfig` và biến thể `Korva` cho nhà cung cấp.
+  Đây là thay đổi không tương thích đối với mã gọi thư viện lõi Rust.
 
-### Fixed
+### Sửa lỗi
 
-- Bundle matching FFmpeg and yt-dlp architectures in Windows x86 installers.
-- Request non-streaming JSON explicitly from OpenAI-compatible providers.
-- Reduce subtitle translation and speech-planning batches when output is truncated or incomplete, preserving completed work.
-- Reject duplicate or unexpected subtitle indexes in AI responses.
-- Accept validated results when models wrap output in schema properties.
+- Đóng gói FFmpeg và yt-dlp đúng kiến trúc trong bộ cài Windows x86.
+- Yêu cầu rõ phản hồi JSON không truyền luồng từ các nhà cung cấp tương thích
+  OpenAI.
+- Giảm kích thước lô dịch phụ đề và lập kế hoạch lời nói khi kết quả bị cắt
+  hoặc thiếu, đồng thời giữ lại phần đã xử lý xong.
+- Từ chối chỉ số phụ đề trùng lặp hoặc không mong đợi trong phản hồi của AI.
+- Chấp nhận kết quả hợp lệ khi mô hình lồng đầu ra trong các thuộc tính lược đồ.
 
 ## [1.0.0] - 2026-11-28
 
-### Added
+### Tính năng mới
 
-- Select a Gemini model or an OpenAI-compatible Chat Completions provider for subtitle translation and Natural Voice.
-- Configure an OpenAI-compatible base URL, model, and API key in desktop settings and the Rust CLI.
-- Support signed Windows application updates.
+- Chọn mô hình Gemini hoặc nhà cung cấp Chat Completions tương thích OpenAI để
+  dịch phụ đề và dùng Natural Voice.
+- Cấu hình địa chỉ cơ sở, mô hình và khóa API của nhà cung cấp tương thích
+  OpenAI trong thiết lập ứng dụng và CLI Rust.
+- Hỗ trợ cập nhật ứng dụng Windows có chữ ký.
 
-### Changed
+### Thay đổi
 
-- Invalidate AI translation, speech-plan, and revision caches when the provider or model changes.
-- Update the Rust core AI APIs to accept provider configuration instead of Gemini key lists. This is a breaking change for direct library callers.
+- Không dùng lại dữ liệu dịch AI, kế hoạch lời nói và bản chỉnh sửa đã lưu khi
+  thay đổi nhà cung cấp hoặc mô hình.
+- Cập nhật API AI của lõi Rust để nhận cấu hình nhà cung cấp thay cho danh sách
+  khóa Gemini. Đây là thay đổi không tương thích đối với mã gọi trực tiếp thư viện.
 
 ## [0.2.4] - 2026-11-25
 
-### Changed
+### Thay đổi
 
-- Update bundled FFmpeg to 9.1 and yt-dlp to 2026.11.23.
-- Link upstream source references in release notes.
+- Cập nhật FFmpeg đi kèm lên 9.1 và yt-dlp lên 2026.11.23.
+- Thêm liên kết đến mã nguồn gốc trong ghi chú phát hành.
 
 ## [0.2.3] - 2026-11-25
 
-### Changed
+### Thay đổi
 
-- Increase concurrent Azure TTS requests from four to eight when Natural Voice is disabled.
-- Stagger retries after synthesis failures.
+- Tăng số yêu cầu Azure TTS đồng thời từ bốn lên tám khi không bật Natural Voice.
+- Giãn thời điểm thử lại sau khi tạo giọng thất bại.
 
-### Fixed
+### Sửa lỗi
 
-- Fall back to subtitle timing when Natural Voice semantic anchors are missing.
+- Dùng thời gian phụ đề khi thiếu neo ngữ nghĩa của Natural Voice.
 
 ## [0.2.2] - 2026-11-01
 
-Keep long-video audio builds within Windows command limits and resume completed
-Gemini batches after an interrupted job.
+Giữ lệnh dựng âm thanh cho video dài trong giới hạn của Windows và tiếp tục xử lý
+Gemini sau khi gián đoạn mà không làm lại các lô đã hoàn tất.
 
-### Fixed
+### Sửa lỗi
 
-- Mix at most 32 audio inputs per FFmpeg process and also bound quoted command length
-- Preserve timeline gaps with sample-exact lossless PCM chunks and one final MP3 encode
-- Checkpoint validated translation and Speech Plan batches and invalidate changed request context
-- Resume small translation fallback batches without replaying completed large batches
-- Retry transient Gemini failures at most three times while respecting supported Retry-After values
+- Trộn tối đa 32 nguồn âm thanh trong mỗi tiến trình FFmpeg và giới hạn độ dài
+  lệnh sau khi thêm dấu ngoặc kép.
+- Giữ khoảng trống trên dòng thời gian bằng các đoạn PCM không mất dữ liệu,
+  chính xác đến từng mẫu, rồi mã hóa MP3 một lần ở cuối.
+- Lưu tiến độ các lô dịch và Speech Plan đã kiểm tra, đồng thời loại bỏ dữ liệu
+  đã lưu khi ngữ cảnh yêu cầu thay đổi.
+- Tiếp tục các lô dịch dự phòng nhỏ mà không chạy lại các lô lớn đã hoàn tất.
+- Thử lại lỗi Gemini tạm thời tối đa ba lần, có tôn trọng giá trị `Retry-After`
+  được hỗ trợ.
 
-### Changed
+### Thay đổi
 
-- Keep temporary Windows build artifacts for three days
-- Stage release assets in a draft and publish only after the reviewed third-party source archive passes verification
+- Giữ bản dựng Windows tạm thời trong ba ngày.
+- Đưa tệp phát hành vào bản nháp và chỉ công bố sau khi kho mã nguồn bên thứ ba
+  đã được rà soát vượt qua bước xác minh.
 
 ## [0.2.1] - 2026-09-14
 
-Keep dense Natural Voice jobs inside the 1.13x cap, match companion subtitles
-to complete spoken sentences, and fix GPU/version pronunciation.
+Giữ các tác vụ Natural Voice dày lời thoại trong giới hạn 1,13 lần, căn phụ đề
+đi kèm theo trọn câu được đọc và sửa cách đọc GPU, phiên bản.
 
-### Fixed
+### Sửa lỗi
 
-- Spell dotted model versions such as Qwen 3.8 as `ba chấm tám` instead of thirty-eight
-- Spell GPU SKUs such as RTX 4060 digit-by-digit (`bốn không sáu không`)
-- Natural Voice companion `.vi-dub.srt` keeps whole sentences timed to speech, while display text preserves IPs, URLs, paths, and model numbers
-- Pack unused same-island slack through fitted utterances so a later over-cap cue can stay within 1.13x
-- Delay a fitted successor to feed unused following slack into a dense cue, and ignore setup prose such as "run properly" as a hard action anchor
-- Allow 1 ms encoder rounding of `speechEnd` past the allocated slot instead of failing the mixer
+- Đọc phiên bản mô hình có dấu chấm như Qwen 3.8 thành `ba chấm tám`, không đọc
+  thành ba mươi tám.
+- Đọc từng chữ số của mã GPU như RTX 4060 (`bốn không sáu không`).
+- Phụ đề `.vi-dub.srt` đi kèm Natural Voice giữ nguyên câu hoàn chỉnh và căn
+  thời gian theo lời đọc; chữ hiển thị giữ nguyên IP, URL, đường dẫn và số hiệu
+  mô hình.
+- Phân bổ phần thời gian dư chưa dùng trong cùng cụm qua các câu đã căn chỉnh để
+  câu có lời thoại vượt giới hạn vẫn có thể nằm trong mức 1,13 lần.
+- Dời câu kế tiếp để chuyển phần thời gian dư tiếp theo cho câu dày lời thoại;
+  không coi lời dẫn thiết lập như `run properly` là neo hành động bắt buộc.
+- Cho phép sai số làm tròn 1 ms của bộ mã hóa khiến `speechEnd` vượt nhẹ khoảng
+  thời gian được cấp, thay vì làm bộ trộn thất bại.
 
 ## [0.2.0] - 2026-08-26
 
-Natural Voice production cut: keep speech at or below 1.13x, publish duration-safe
-jobs instead of fail-closing on unsatisfiable anchors, and ship the three
-recommended Azure voices.
+Bản phát hành Natural Voice: giới hạn tốc độ nói tối đa 1,13 lần, vẫn xuất các
+bản dựng có thời lượng hợp lệ khi không thể thỏa mãn neo thời gian, và bổ sung
+ba giọng Azure được đề xuất.
 
-### Added
+### Tính năng mới
 
-- Natural Voice speech plans with Gemini, source-aligned sync islands, and
-  Dragon HD continuous (unanchored) utterances
-- Recommended voices in the desktop picker and CLI help: Florian HD,
-  `vi-VN-NamMinhNeural`, `vi-VN-HoaiMyNeural`
-- Capability-aware delivery SSML: clause breaks, neural action prosody, HD
-  `enhancePronunciation`
-- Landing-pace variation on slack slots (neural rate contour; HD breaks only)
-- Opt-in voiceover polish: ducked original bed, loudnorm toward -17 LUFS,
-  80 Hz high-pass
-- Pause-fit encoder tail recovery and mixer fades that do not cut speech
-- Measured spillback into unused preceding same-island tails
-- On-screen IP / URL / path deixis so spoken text can stay inside the tempo cap
-  while display SRT stays unchanged
+- Lập kế hoạch lời thoại Natural Voice bằng Gemini, các cụm đồng bộ theo nguồn
+  và câu Dragon HD liên tục không neo.
+- Giọng đề xuất trong bộ chọn của ứng dụng và hướng dẫn CLI: Florian HD,
+  `vi-VN-NamMinhNeural`, `vi-VN-HoaiMyNeural`.
+- SSML tùy theo khả năng giọng đọc: ngắt theo mệnh đề, ngữ điệu hành động cho
+  giọng neural và `enhancePronunciation` cho giọng HD.
+- Thay đổi nhịp đọc ở các khoảng thời gian dư: thay đổi tốc độ với giọng neural,
+  chỉ thêm khoảng ngắt với giọng HD.
+- Tùy chọn xử lý âm thanh: giảm âm nền gốc, chuẩn hóa hướng tới -17 LUFS và bộ
+  lọc thông cao 80 Hz.
+- Khôi phục phần đuôi khi khớp khoảng ngắt và làm mờ đầu, cuối trong bộ trộn mà
+  không cắt lời thoại.
+- Đo và phân bổ phần thời gian dư vào các đoạn trước chưa sử dụng trong cùng cụm.
+- Hiển thị cách đọc IP, URL và đường dẫn để lời nói tuân thủ giới hạn tốc độ mà
+  phụ đề hiển thị vẫn giữ nguyên.
 
-### Changed
+### Thay đổi
 
-- Time-stretch ceiling is 1.13x; P95 1.08 remains a quality target, not a gate
-- Speech-plan cache is `gemini-speech-plan-v25`
-- Azure SSML duration repair may use up to 20% rate before a concise rewrite
+- Giới hạn kéo giãn thời gian là 1,13 lần; P95 1,08 là mục tiêu chất lượng,
+  không phải điều kiện chặn.
+- Dữ liệu kế hoạch lời nói đã lưu dùng `gemini-speech-plan-v25`.
+- Azure SSML có thể tăng tốc tối đa 20% để sửa thời lượng trước khi viết lại
+  câu ngắn gọn.
 
-### Fixed
+### Sửa lỗi
 
-- Dragon HD no longer fail-closes the job when semantic anchors cannot be timed
-- Incomplete Gemini concise-revision batches retry missing parts
-- Stolen `nhấn Enter` tails are restored so the action stays inside the slot
-- Duration-safe early tail-action drift no longer fail-closes an otherwise
-  aligned Caddy-style render
-- False hard anchors from commentary (`look pretty good`, `Open Router`,
-  `I can open`)
-- Invalid planner pauses drop instead of aborting the whole document
-- One-millisecond over-slot ceil no longer trips reviewRequired
+- Dragon HD không còn dừng toàn bộ tác vụ khi không thể căn thời gian các neo
+  ngữ nghĩa.
+- Các lô Gemini viết lại câu ngắn gọn sẽ thử lại những phần còn thiếu.
+- Khôi phục phần đuôi `nhấn Enter` bị lấy mất để hành động nằm trọn trong khoảng
+  thời gian.
+- Không còn dừng tác vụ khi phần đuôi hành động lệch nhẹ nhưng bản dựng kiểu
+  Caddy vẫn căn chỉnh hợp lệ và bảo đảm thời lượng.
+- Loại bỏ các neo bắt buộc sai từ lời bình như `look pretty good`, `Open Router`,
+  `I can open`.
+- Bỏ qua các khoảng ngắt không hợp lệ thay vì hủy toàn bộ tài liệu.
+- Sai lệch làm tròn một mili giây không còn kích hoạt `reviewRequired`.
 
 ## [0.1.0] - 2026-07-11
 
-First Dubora cut: shared Rust pipeline, Linux CLI, and Windows desktop app.
+Bản Dubora đầu tiên: dùng chung quy trình Rust, CLI Linux và ứng dụng Windows.
 
-### Added
+### Tính năng mới
 
-- `dubora-core` pipeline: clean rolling captions, Azure TTS, FFmpeg rubberband
-  mix, video copy + AAC `vie` mux
-- `dubora` Linux CLI with `--force`, `--force-tts`, `--translate`, and
-  directory targets
-- Windows Tauri 2 app with library, branded NSIS installer, and usage guide
-- Azure voice list, styles, and IPv4/IPv6 spoken forms
-- Gemini English-to-Vietnamese subtitle translation
-- YouTube import with subtitle fallback and quality selection
-- Companion `.vi-dub.srt` next to the dubbed MP4
-- Video hub with embedded playback
+- Quy trình `dubora-core`: làm sạch phụ đề cuộn, Azure TTS, trộn bằng FFmpeg
+  rubberband và ghép video sao chép với âm thanh AAC `vie`.
+- CLI `dubora` trên Linux hỗ trợ `--force`, `--force-tts`, `--translate` và
+  xử lý theo thư mục.
+- Ứng dụng Windows Tauri 2 với thư viện, bộ cài NSIS và hướng dẫn sử dụng.
+- Danh sách giọng Azure, kiểu nói và cách đọc địa chỉ IPv4/IPv6.
+- Dịch phụ đề từ tiếng Anh sang tiếng Việt bằng Gemini.
+- Nhập video YouTube với lựa chọn chất lượng và phụ đề dự phòng.
+- Tệp phụ đề `.vi-dub.srt` đi kèm video MP4 đã lồng tiếng.
+- Trung tâm video có trình phát tích hợp.
 
-### Fixed
+### Sửa lỗi
 
-- Stale TTS cache invalidation
-- FFmpeg console windows and NVIDIA dGPU routing on Windows
-- WebView2 black window during dub
-- YouTube imports kept as MP4 with repaired subtitles
+- Làm mới dữ liệu TTS đã lưu khi nội dung thay đổi.
+- Cửa sổ dòng lệnh FFmpeg và việc chuyển sang GPU NVIDIA trên Windows.
+- Cửa sổ WebView2 bị đen khi lồng tiếng.
+- Giữ video YouTube ở dạng MP4 và sửa phụ đề khi nhập.
 
-[Unreleased]: https://github.com/hoangtuan2k5/dubora/compare/v2.0.0...HEAD
+[Chưa phát hành]: https://github.com/hoangtuan2k5/dubora/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.2
+[2.0.1]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.1
 [2.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.0
 [1.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v1.0.0
 [0.2.4]: https://github.com/hoangtuan2k5/dubora/releases/tag/v0.2.4

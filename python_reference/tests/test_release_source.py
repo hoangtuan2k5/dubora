@@ -13,7 +13,7 @@ class ReleaseSourceLinksTest(unittest.TestCase):
         workflow = (root / ".github/workflows/build-windows.yml").read_text()
         self.assertIn("https://github.com/FFmpeg/FFmpeg", workflow)
         self.assertIn("https://github.com/yt-dlp/yt-dlp", workflow)
-        self.assertIn("chưa xác minh đầy đủ source", workflow)
+        self.assertIn("chưa xác minh đầy đủ mã nguồn", workflow)
         self.assertNotIn("THIRD_PARTY_SOURCE_URL", workflow)
         self.assertIn('gh release edit "$RELEASE_TAG" --draft=false --latest', workflow)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", workflow)
