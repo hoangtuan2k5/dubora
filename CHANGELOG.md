@@ -11,6 +11,8 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [3.0.0] - 2026-11-30
+
 ### Tính năng mới
 
 - Tạo giọng nói trên máy bằng VieNeu Nano, với 11 giọng, giọng yêu thích,
@@ -223,7 +225,8 @@ Bản Dubora đầu tiên: dùng chung quy trình Rust, CLI Linux và ứng dụ
 - Cửa sổ WebView2 bị đen khi lồng tiếng.
 - Giữ video YouTube ở dạng MP4 và sửa phụ đề khi nhập.
 
-[Chưa phát hành]: https://github.com/hoangtuan2k5/dubora/compare/v2.0.2...HEAD
+[Chưa phát hành]: https://github.com/hoangtuan2k5/dubora/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v3.0.0
 [2.0.2]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.2
 [2.0.1]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.1
 [2.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.0
