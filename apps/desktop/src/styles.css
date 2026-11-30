@@ -1464,7 +1464,8 @@ h1 {
 }
 
 .media-controls select {
-  width: 58px;
+  min-width: 80px;
+  width: 80px;
   padding-left: 6px;
 }
 
@@ -3119,6 +3120,19 @@ button.guide-link:hover {
   background-position: right 15px center, right 10px center;
   background-size: 5px 5px;
   background-repeat: no-repeat;
+}
+
+@media (forced-colors: active) {
+  .config-panel > select.vieneu-input,
+  .select-wrap select,
+  .hub-playlist-actions select,
+  .library-tools select,
+  .media-controls select,
+  .youtube-import select,
+  .natural-mode select {
+    appearance: auto;
+    background-image: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

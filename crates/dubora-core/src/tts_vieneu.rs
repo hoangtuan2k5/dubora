@@ -64,16 +64,17 @@ mod tests {
 
     #[test]
     fn chunks_keep_english_phonemes_together() {
-        let text =
-            "trong phần tiếp theo chúng ta sẽ học cách gọi thử <en>a p i</en> để lấy dữ liệu.";
-        let chunks = split_text(text);
-        assert_eq!(chunks.join(" "), text);
-        assert!(chunks.iter().any(|chunk| chunk.contains("<en>a p i</en>")));
-        assert!(
-            chunks
-                .iter()
-                .all(|chunk| chunk.contains("<en>") == chunk.contains("</en>"))
-        );
+        for phrase in ["<en>a p i</en>", "<EN>a p i</EN>", "<en>a</en><en>p i</en>"] {
+            let text = format!(
+                "trong phần tiếp theo chúng ta sẽ học cách gọi thử {phrase} để lấy dữ liệu."
+            );
+            let chunks = split_text(&text);
+            assert_eq!(chunks.join(" "), text);
+            assert!(
+                chunks.iter().any(|chunk| chunk.contains(phrase)),
+                "{chunks:?}"
+            );
+        }
     }
 
     #[test]
@@ -295,11 +296,16 @@ fn split_text(text: &str) -> Vec<String> {
     let mut chunk = Vec::new();
     let mut in_english = false;
     for word in text.split_whitespace() {
-        if word.contains("<en>") {
-            in_english = true;
-        }
-        if word.contains("</en>") {
-            in_english = false;
+        for tag in word
+            .split('<')
+            .skip(1)
+            .filter_map(|part| part.split_once('>').map(|(tag, _)| tag))
+        {
+            if tag.eq_ignore_ascii_case("en") {
+                in_english = true;
+            } else if tag.eq_ignore_ascii_case("/en") {
+                in_english = false;
+            }
         }
         chunk.push(word);
         if !in_english
@@ -488,15 +494,21 @@ mod integration_tests {
         )
         .await?;
         let phonemizer = Phonemizer::load(&config.g2p_path, &model.join("sea_g2p.bin"))?;
-        let normalized = phonemizer
-            .normalize("Trong phần tiếp theo chúng ta sẽ học cách gọi thử API để lấy dữ liệu.")?;
-        let chunks = split_text(&normalized);
-        let api_phones = phonemizer.phonemize("<en>a p i</en>")?;
-        assert!(chunks.iter().any(|chunk| {
-            phonemizer
-                .phonemize(chunk)
-                .is_ok_and(|phones| phones.contains(&api_phones))
-        }));
+        for phrase in ["API", "<EN>a p i</EN>", "<en>a</en><en>p i</en>"] {
+            let normalized = phonemizer.normalize(&format!(
+                "Trong phần tiếp theo chúng ta sẽ học cách gọi thử {phrase} để lấy dữ liệu."
+            ))?;
+            let chunks = split_text(&normalized);
+            let api_phones = phonemizer.phonemize("<en>a p i</en>")?;
+            assert!(
+                chunks.iter().any(|chunk| {
+                    phonemizer
+                        .phonemize(chunk)
+                        .is_ok_and(|phones| phones.contains(&api_phones))
+                }),
+                "{chunks:?}"
+            );
+        }
         let path = output.join("seg_1.mp3");
         assert!(ffmpeg.is_valid_audio(&path));
         let before = fs::metadata(&path)?.modified()?;
