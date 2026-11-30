@@ -754,9 +754,12 @@ function App() {
   );
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [savedConfig, setSavedConfig] = useState(DEFAULT_CONFIG);
-  const aiReady = config.aiProvider === "gemini"
+  const aiReady = config.aiProvider === "google-translate"
+    ? true
+    : config.aiProvider === "gemini"
     ? !!config.geminiKeys.trim() && !!config.geminiModel.trim()
     : !!config.aiApiKey.trim() && !!config.aiModel.trim() && !!config.aiBaseUrl.trim();
+  const naturalVoiceAiReady = config.aiProvider !== "google-translate" && aiReady;
   const [videos, setVideos] = useState<VideoInfo[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deletingVideos, setDeletingVideos] = useState(false);
@@ -2570,9 +2573,13 @@ function App() {
                 <div className="panel-title"><span className="number">04</span><div><h2>AI dịch và Natural Voice</h2><p>Chọn provider và model cho các tính năng tùy chọn.</p></div></div>
                 <label>Provider</label>
                 <div id="ai-provider" className="provider-options" role="group" aria-label="AI provider">
-                  {([['gemini', 'Google Gemini', 'Dịch qua Gemini'], ['openai-compatible', 'OpenAI-compatible', 'Chat Completions / 9Router']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.aiProvider === id ? "selected" : ""}`} aria-pressed={config.aiProvider === id} onClick={() => setConfig({ ...config, aiProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
+                  {([['gemini', 'Google Gemini', 'Dịch qua Gemini'], ['openai-compatible', 'OpenAI-compatible', 'Chat Completions / 9Router'], ['google-translate', 'Google Translate (Free)', 'Không cần API key']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.aiProvider === id ? "selected" : ""}`} aria-pressed={config.aiProvider === id} onClick={() => setConfig({ ...config, aiProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
                 </div>
-                {config.aiProvider === "gemini" ? <>
+                {config.aiProvider === "google-translate" ? (
+                  <p className="field-hint">
+                    Dùng endpoint công khai của Google Dịch (không cần API key). Phù hợp dịch nhanh phụ đề; không hỗ trợ chế độ Natural Voice.
+                  </p>
+                ) : config.aiProvider === "gemini" ? <>
                 <label htmlFor="gemini-model">Gemini model</label>
                 <div className="input-wrap"><input id="gemini-model" value={config.geminiModel} onChange={(event) => setConfig({ ...config, geminiModel: event.target.value })} placeholder="gemini-3.5-flash-lite" /></div>
                 <label htmlFor="gemini-keys">Gemini API keys</label>
@@ -2751,9 +2758,9 @@ function App() {
                     label="Natural Voice"
                     title="Lập cách nói tự nhiên?"
                     body="AI lập Speech Plan, Azure nhận SSML theo khả năng giọng và Dubora chỉ kéo giãn âm thanh trong giới hạn an toàn."
-                    hint="Cần cấu hình provider AI. Mặc định Cân bằng: block giải thích chỉ được dịch chuyển tối đa 250 ms trong cùng sync island."
+                    hint="Cần Gemini hoặc OpenAI-compatible trong Thiết lập. Mặc định Cân bằng: block giải thích chỉ được dịch chuyển tối đa 250 ms trong cùng sync island."
                     checked={naturalVoice}
-                    disabled={(!aiReady || savedConfig.ttsProvider !== "azure" || savedConfig.livePlayback) && !naturalVoice}
+                    disabled={(!naturalVoiceAiReady || savedConfig.ttsProvider !== "azure" || savedConfig.livePlayback) && !naturalVoice}
                     onChange={setNaturalVoice}
                   />
                   {naturalVoice && (

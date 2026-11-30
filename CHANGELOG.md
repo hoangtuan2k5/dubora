@@ -11,6 +11,12 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.1.0] - 2026-11-30
+
+### Tính năng mới
+
+- Thêm tùy chọn dịch **Google Translate (Free)** không cần API key trong phần AI dịch (desktop và `--ai-provider google-translate` ở CLI).
+
 ## [4.0.0] - 2026-11-30
 
 ### Tính năng mới

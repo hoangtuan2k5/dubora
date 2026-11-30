@@ -66,6 +66,10 @@ impl Drop for TestGeminiResponderGuard {
 }
 const TRANSLATE_BATCH_SIZE: usize = 200;
 const TRANSLATE_FALLBACK_BATCH_SIZE: usize = 20;
+const GOOGLE_TRANSLATE_BATCH_SIZE: usize = 15;
+const GOOGLE_TRANSLATE_FALLBACK_BATCH_SIZE: usize = 5;
+const GOOGLE_TRANSLATE_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
+const GOOGLE_TRANSLATE_USER_AGENT: &str = "Mozilla/5.0";
 
 #[derive(Debug)]
 struct SmallerBatch;
@@ -252,11 +256,15 @@ async fn translate_srt_inner(
         &source,
         if is_riva_translator(keys) {
             1
+        } else if keys.google_translate {
+            GOOGLE_TRANSLATE_BATCH_SIZE
         } else {
             TRANSLATE_BATCH_SIZE
         },
         if is_riva_translator(keys) {
             1
+        } else if keys.google_translate {
+            GOOGLE_TRANSLATE_FALLBACK_BATCH_SIZE
         } else {
             TRANSLATE_FALLBACK_BATCH_SIZE
         },
@@ -1304,6 +1312,9 @@ async fn translate_batch(
     context: &str,
     cache_only: bool,
 ) -> Result<Option<Vec<SrtSegment>>> {
+    if keys.google_translate {
+        return translate_google_batch(client, keys, batch, input_path, context, cache_only).await;
+    }
     if is_riva_translator(keys) {
         let [segment] = batch else {
             bail!("Riva translation requires one subtitle at a time");
@@ -1369,6 +1380,201 @@ async fn translate_batch(
         |text| parse_translation_response(batch, text).context(SmallerBatch),
     )
     .await
+}
+
+async fn translate_google_batch(
+    client: &reqwest::Client,
+    keys: &GeminiConfig,
+    batch: &[SrtSegment],
+    input_path: &Path,
+    context: &str,
+    cache_only: bool,
+) -> Result<Option<Vec<SrtSegment>>> {
+    let delimiter = format!("ZXQSEP{}QXZ", batch[0].index);
+    let body = serde_json::json!({
+        "provider": "google-translate",
+        "model": keys.model,
+        "delimiter": delimiter,
+        "segments": batch.iter().map(|segment| serde_json::json!({
+            "index": segment.index,
+            "text": segment.text,
+        })).collect::<Vec<_>>(),
+    });
+    let cache_path = batch_cache_path(input_path, context, &body);
+    if let Ok(text) = fs::read_to_string(&cache_path)
+        && let Ok(parsed) = parse_google_batch_cache(batch, &text)
+    {
+        record_gemini_cache_hit();
+        return Ok(Some(parsed));
+    }
+    if cache_only {
+        return Ok(None);
+    }
+
+    let joined = batch
+        .iter()
+        .map(|segment| segment.text.replace(&delimiter, " "))
+        .collect::<Vec<_>>()
+        .join(&format!("\n{delimiter}\n"));
+    let translated_text = request_google_translate(client, &joined).await?;
+    let parts =
+        split_google_delimiter(&translated_text, &delimiter, batch.len()).context(SmallerBatch)?;
+    let translated_segments = batch
+        .iter()
+        .zip(parts)
+        .map(|(segment, text)| SrtSegment {
+            index: segment.index,
+            start: segment.start.clone(),
+            end: segment.end.clone(),
+            text,
+        })
+        .collect::<Vec<_>>();
+
+    let cached_payload = serde_json::to_string(&serde_json::json!({
+        "segments": translated_segments.iter().map(|segment| serde_json::json!({
+            "index": segment.index,
+            "text": segment.text,
+        })).collect::<Vec<_>>(),
+    }))?;
+    let parent = cache_path.parent().context("Batch cache has no parent")?;
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(cached_payload.as_bytes())?;
+    temporary
+        .persist(&cache_path)
+        .with_context(|| format!("Failed to checkpoint AI batch {}", cache_path.display()))?;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    Ok(Some(translated_segments))
+}
+
+fn parse_google_batch_cache(batch: &[SrtSegment], text: &str) -> Result<Vec<SrtSegment>> {
+    parse_translation_response(batch, text)
+}
+
+fn split_google_delimiter(
+    translated: &str,
+    delimiter: &str,
+    expected: usize,
+) -> Result<Vec<String>> {
+    let lower_text = translated.to_ascii_lowercase();
+    let lower_delimiter = delimiter.to_ascii_lowercase();
+    let mut parts = Vec::with_capacity(expected);
+    let mut cursor = 0;
+    while let Some(offset) = lower_text[cursor..].find(&lower_delimiter) {
+        let end = cursor + offset;
+        parts.push(clean_google_segment(&translated[cursor..end]));
+        cursor = end + delimiter.len();
+    }
+    parts.push(clean_google_segment(&translated[cursor..]));
+    if parts.len() != expected || parts.iter().any(|part| part.is_empty()) {
+        bail!(
+            "Google Translate returned {} segments instead of {}",
+            parts.len(),
+            expected
+        );
+    }
+    Ok(parts)
+}
+
+fn clean_google_segment(segment: &str) -> String {
+    segment
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn request_google_translate(client: &reqwest::Client, text: &str) -> Result<String> {
+    #[cfg(test)]
+    if let Some(responder) = TEST_GEMINI_RESPONDER
+        .get()
+        .and_then(|responder| responder.lock().ok())
+        .and_then(|responder| {
+            responder.as_ref().map(|responder| {
+                let body = serde_json::json!({
+                    "provider": "google-translate",
+                    "input": text,
+                });
+                responder(&body, GeminiRequestKind::Translation)
+            })
+        })
+    {
+        record_gemini_request(GeminiRequestKind::Translation, text.len());
+        let response = responder?;
+        record_gemini_response(response.len());
+        return Ok(response);
+    }
+
+    record_gemini_request(GeminiRequestKind::Translation, text.len());
+    for attempt in 0..GEMINI_ATTEMPTS {
+        let response = client
+            .get(GOOGLE_TRANSLATE_ENDPOINT)
+            .header(reqwest::header::USER_AGENT, GOOGLE_TRANSLATE_USER_AGENT)
+            .query(&[
+                ("client", "gtx"),
+                ("sl", "en"),
+                ("tl", "vi"),
+                ("dt", "t"),
+                ("q", text),
+            ])
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(error)
+                if (error.is_timeout() || error.is_connect()) && attempt + 1 < GEMINI_ATTEMPTS =>
+            {
+                tokio::time::sleep(gemini_retry_delay(attempt, None).unwrap()).await;
+                continue;
+            }
+            Err(error) => return Err(error).context("Google Translate request failed"),
+        };
+        let status = response.status();
+        let retryable_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+        let delay = gemini_retry_delay(
+            attempt,
+            response.headers().get(reqwest::header::RETRY_AFTER),
+        );
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error)
+                if (error.is_timeout() || error.is_body())
+                    && (status.is_success() || retryable_status)
+                    && attempt + 1 < GEMINI_ATTEMPTS
+                    && delay.is_some() =>
+            {
+                tokio::time::sleep(delay.unwrap()).await;
+                continue;
+            }
+            Err(error) => return Err(error).context("Failed to read Google Translate response"),
+        };
+        if status.is_success() {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body).context("Invalid Google Translate JSON response")?;
+            let translated = parsed[0]
+                .as_array()
+                .context("Google Translate returned unexpected payload")?
+                .iter()
+                .filter_map(|chunk| chunk.get(0).and_then(serde_json::Value::as_str))
+                .collect::<String>();
+            if translated.trim().is_empty() {
+                bail!("Google Translate returned an empty translation");
+            }
+            record_gemini_response(translated.len());
+            return Ok(translated);
+        }
+        if retryable_status
+            && attempt + 1 < GEMINI_ATTEMPTS
+            && let Some(delay) = delay
+        {
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        bail!("Google Translate failed with {status}");
+    }
+    unreachable!("the final attempt returns its result")
 }
 
 fn parse_riva_translation(segment: &SrtSegment, text: &str) -> Result<Vec<SrtSegment>> {
@@ -1987,6 +2193,71 @@ mod long_job_tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn google_translate_splits_delimiter_batches_and_reports_progress() -> Result<()> {
+        let _lock = TEST_PROVIDER_LOCK.lock().unwrap();
+        let _guard = install_test_gemini_responder(Box::new(|body, kind| {
+            assert!(matches!(kind, GeminiRequestKind::Translation));
+            assert_eq!(body["provider"], "google-translate");
+            let input = body["input"].as_str().unwrap();
+            let delimiter = input
+                .lines()
+                .find(|line| line.starts_with("ZXQSEP"))
+                .unwrap();
+            let lines = input
+                .split(&format!("\n{delimiter}\n"))
+                .map(|part| format!("VI: {part}"))
+                .collect::<Vec<_>>();
+            Ok(lines.join(&format!("\n{delimiter}\n")))
+        }));
+        let dir = std::env::temp_dir().join(format!(
+            "dubora-google-translate-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir)?;
+        let input = dir.join("en.srt");
+        let output = dir.join("vi.srt");
+        write_srt(
+            &input,
+            &[
+                SrtSegment {
+                    index: 1,
+                    start: "00:00:00,000".into(),
+                    end: "00:00:02,000".into(),
+                    text: "Hello world.".into(),
+                },
+                SrtSegment {
+                    index: 2,
+                    start: "00:00:02,000".into(),
+                    end: "00:00:04,000".into(),
+                    text: "Click Run.".into(),
+                },
+            ],
+        )?;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        struct Collector(Arc<Mutex<Vec<ProgressEvent>>>);
+        impl ProgressReporter for Collector {
+            fn event(&self, event: ProgressEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+        let reporter = Collector(Arc::clone(&events));
+        let keys = GeminiConfig::google_translate();
+        translate_srt_with_progress(&keys, &input, &output, "lesson.mp4", &reporter).await?;
+        let translated = parse_srt(&output)?;
+        assert_eq!(translated.len(), 2);
+        assert_eq!(translated[0].text, "VI: Hello world.");
+        assert_eq!(translated[1].text, "VI: Click Run.");
+        assert!(events.lock().unwrap().iter().any(|e| {
+            e.stage == Stage::Translate && e.current == Some(2) && e.total == Some(2)
+        }));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn riva_translates_plain_text_and_reports_each_completed_subtitle() -> Result<()> {

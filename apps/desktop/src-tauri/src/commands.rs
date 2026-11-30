@@ -901,6 +901,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                     &saved.ai_model,
                     &saved.ai_api_key,
                 ),
+                "google-translate" => Ok(GeminiConfig::google_translate()),
                 _ => anyhow::bail!("Unknown AI provider"),
             })
             .transpose()

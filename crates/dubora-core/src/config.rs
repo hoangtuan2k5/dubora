@@ -44,6 +44,7 @@ pub struct GeminiConfig {
     pub keys: Vec<String>,
     pub model: String,
     pub openai_base_url: Option<String>,
+    pub google_translate: bool,
 }
 
 impl GeminiConfig {
@@ -60,7 +61,17 @@ impl GeminiConfig {
             keys,
             model: DEFAULT_GEMINI_MODEL.to_owned(),
             openai_base_url: None,
+            google_translate: false,
         })
+    }
+
+    pub fn google_translate() -> Self {
+        Self {
+            keys: Vec::new(),
+            model: "google-translate-gtx".to_owned(),
+            openai_base_url: None,
+            google_translate: true,
+        }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Result<Self> {
@@ -92,6 +103,9 @@ impl GeminiConfig {
     }
 
     pub fn cache_identity(&self) -> String {
+        if self.google_translate {
+            return self.model.clone();
+        }
         format!(
             "{}:{}",
             self.openai_base_url.as_deref().unwrap_or("gemini"),
@@ -100,7 +114,7 @@ impl GeminiConfig {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        !self.google_translate && self.keys.is_empty()
     }
 }
 

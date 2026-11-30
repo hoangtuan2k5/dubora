@@ -20,6 +20,7 @@ enum ProviderArg {
 enum AiProviderArg {
     Gemini,
     OpenaiCompatible,
+    GoogleTranslate,
 }
 
 impl From<ProviderArg> for Provider {
@@ -179,12 +180,15 @@ async fn main() -> Result<()> {
             .or_else(
                 || match read_setting(&root, "DUBORA_AI_PROVIDER").as_deref() {
                     Some("openai-compatible") => Some(AiProviderArg::OpenaiCompatible),
+                    Some("google-translate") => Some(AiProviderArg::GoogleTranslate),
                     Some("gemini") | None => Some(AiProviderArg::Gemini),
                     _ => None,
                 },
             )
             .ok_or_else(|| {
-                anyhow::anyhow!("DUBORA_AI_PROVIDER must be gemini or openai-compatible")
+                anyhow::anyhow!(
+                    "DUBORA_AI_PROVIDER must be gemini, openai-compatible, or google-translate"
+                )
             })?;
         let model = args
             .ai_model
@@ -206,6 +210,7 @@ async fn main() -> Result<()> {
                 &model.unwrap_or_default(),
                 &read_setting(&root, "OPENAI_API_KEY").unwrap_or_default(),
             )?,
+            AiProviderArg::GoogleTranslate => GeminiConfig::google_translate(),
         })
     } else {
         None

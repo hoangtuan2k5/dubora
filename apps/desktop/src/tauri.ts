@@ -17,7 +17,7 @@ export type AppConfig = {
   vieneuFavorites: string[];
   livePlayback: boolean;
   geminiKeys: string;
-  aiProvider: "gemini" | "openai-compatible";
+  aiProvider: "gemini" | "openai-compatible" | "google-translate";
   geminiModel: string;
   aiBaseUrl: string;
   aiModel: string;

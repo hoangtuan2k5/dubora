@@ -592,6 +592,16 @@ pub async fn create_dubs(
             "Riva Translate chỉ hỗ trợ dịch; hãy tắt Natural Voice hoặc chọn mô hình AI lập kế hoạch lời nói"
         );
     }
+    if options.natural_mode.is_some()
+        && config
+            .gemini
+            .as_ref()
+            .is_some_and(|gemini| gemini.google_translate)
+    {
+        bail!(
+            "Google Translate miễn phí chỉ hỗ trợ dịch; hãy tắt Natural Voice hoặc chọn Gemini / OpenAI-compatible"
+        );
+    }
     if config.provider == Provider::Vieneu {
         config
             .vieneu
