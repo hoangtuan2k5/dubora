@@ -1303,8 +1303,34 @@ h1 {
 }
 
 .library-player-overlay .media-player {
+  display: flex;
+  flex-direction: column;
   width: min(1060px, 100%);
   max-height: calc(100vh - 60px);
+}
+
+.library-player-overlay .media-player:fullscreen {
+  width: 100vw;
+  max-height: none;
+}
+
+.library-player-overlay .media-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.library-player-overlay .media-frame video {
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.library-player-overlay .media-player-head,
+.library-player-overlay .media-controls,
+.library-player-overlay .live-player-options {
+  flex-shrink: 0;
 }
 
 .live-player-options {
@@ -2234,7 +2260,7 @@ input[type="checkbox"] {
 
 .progress-panel.job-monitor {
   display: grid;
-  grid-template-columns: minmax(180px, 0.85fr) minmax(200px, 1fr) minmax(0, 1.35fr);
+  grid-template-columns: minmax(240px, 0.85fr) minmax(240px, 1fr) minmax(0, 1.35fr);
   gap: 0;
   height: 168px;
   min-height: 168px;
@@ -2314,6 +2340,15 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 
+.translation-activity {
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .job-monitor .progress-value {
   display: flex;
   align-items: baseline;
@@ -2359,7 +2394,8 @@ input[type="checkbox"] {
 
 .job-col-stages .stages {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   margin: 18px 0 0;
 }
@@ -2963,16 +2999,34 @@ button.guide-link:hover {
 
   main {
     grid-column: auto;
+    height: calc(100vh - 67px);
+  }
+}
+
+@media (max-width: 920px), (max-height: 700px) {
+  .library-page {
+    overflow-y: auto;
   }
 
   .library-layout {
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    min-height: 0;
+    grid-template-rows: auto minmax(200px, 1fr) auto;
+    flex: none;
+    height: auto;
+    min-height: 100%;
   }
 
   .progress-panel.job-monitor {
     height: auto;
     max-height: none;
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+  }
+
+  .job-monitor-collapsed {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
   }
 
   .table-scroll {

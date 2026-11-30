@@ -252,8 +252,8 @@ targets. A pushed tag with a GitHub-verified signature triggers the release job,
 which checks that the tag points to the build commit, reads the version from
 `CHANGELOG.md` and Vietnamese notes from `docs/releases/`, and publishes NSIS
 installers and portable `.exe` files. Build assets are staged in a draft first and
-published with upstream source references; see [Third-Party Notices](THIRD_PARTY_NOTICES.md)
-for source verification status.
+published with upstream source links. Complete corresponding source has not yet
+been verified; see [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 Existing drafts are updated on a rerun. Manual workflow runs upload artifacts
 but do not create a release. Temporary artifacts are kept for three days;
 release attachments remain available.
@@ -530,3 +530,19 @@ If no matching SRT exists, the script stops and prints the paths it tried.
 - By default, the final video keeps only the original video stream and the Vietnamese audio track;
   opt-in audio polish can also retain a quiet source bed.
 - Output keeps the same folder structure as `assets/video/`.
+
+### Linux packages (Ubuntu and Fedora)
+
+The **Build Linux** workflow produces x86_64 `.deb` and `.rpm` packages.
+Download and extract `dubora-linux-x86_64` from a successful Actions run.
+
+```bash
+# Ubuntu 22.04 or newer
+sudo apt install ./Dubora_*.deb
+# Fedora: enable RPM Fusion for full FFmpeg first
+sudo dnf install ./Dubora-*.rpm
+```
+
+Linux packages depend on system `ffmpeg`, `ffprobe`, and `yt-dlp`. FFmpeg must
+include the `rubberband` filter (`ffmpeg -filters | grep rubberband`). Packages
+are available as Actions artifacts and are not automatically attached to Releases.

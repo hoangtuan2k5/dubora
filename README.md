@@ -263,8 +263,8 @@ Push vào `main` khớp bộ lọc đường dẫn sẽ build Windows `x64`. Khi
 tag đã ký và được GitHub xác minh, workflow kiểm tra tag trỏ đến commit build,
 đọc phiên bản từ `CHANGELOG.md` và ghi chú tiếng Việt trong `docs/releases/`,
 rồi tạo release với NSIS installer và file `.exe` portable. File build được đưa
-vào draft trước rồi publish cùng link source upstream; trạng thái xác minh nguồn
-được mô tả trong
+vào draft trước rồi publish cùng link source upstream;
+phạm vi source tương ứng chưa được xác minh đầy đủ, xem
 [Third-Party Notices](THIRD_PARTY_NOTICES.md). Draft có sẵn được cập nhật khi
 chạy lại. Chạy workflow thủ công chỉ upload artifact, không tạo release.
 Artifact tạm được giữ ba ngày; file đính kèm release được giữ lâu dài.
@@ -535,3 +535,24 @@ Nếu không có SRT tương ứng, script dừng và in các đường dẫn đ
 - Mặc định video cuối chỉ giữ hình ảnh gốc và audio tiếng Việt; các tùy chọn
   xử lý âm thanh cho phép giữ thêm âm thanh nguồn ở mức nhỏ.
 - Output giữ cấu trúc thư mục tương ứng với `assets/video/`.
+
+### Gói cài Linux (Ubuntu và Fedora)
+
+Workflow **Build Linux** tạo gói `.deb` và `.rpm` cho máy x86_64. Tải artifact
+`dubora-linux-x86_64` từ lần chạy thành công trong GitHub Actions và giải nén.
+
+Ubuntu 22.04 trở lên:
+
+```bash
+sudo apt install ./Dubora_*.deb
+```
+
+Fedora (cần bật kho RPM Fusion cung cấp FFmpeg đầy đủ trước khi cài):
+
+```bash
+sudo dnf install ./Dubora-*.rpm
+```
+
+Gói Linux dùng `ffmpeg`, `ffprobe` và `yt-dlp` từ hệ thống. FFmpeg phải có
+filter `rubberband`; kiểm tra bằng `ffmpeg -filters | grep rubberband`.
+Các gói này được tải ở Actions; chưa tự đính kèm GitHub Release.

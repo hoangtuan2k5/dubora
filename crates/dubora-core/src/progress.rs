@@ -7,6 +7,7 @@ use crate::ffmpeg::FfmpegPaths;
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     Clean,
+    Translate,
     Tts,
     Audio,
     Video,

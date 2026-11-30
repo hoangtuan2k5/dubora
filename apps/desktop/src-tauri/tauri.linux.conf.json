@@ -1,0 +1,26 @@
+{
+  "bundle": {
+    "targets": [
+      "deb",
+      "rpm"
+    ],
+    "resources": [
+      "../../../THIRD_PARTY_NOTICES.md",
+      "../../../LICENSE"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "ffmpeg",
+          "yt-dlp"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "ffmpeg",
+          "yt-dlp"
+        ]
+      }
+    }
+  }
+}

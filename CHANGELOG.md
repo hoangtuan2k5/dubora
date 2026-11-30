@@ -11,6 +11,24 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.0.0] - 2026-11-30
+
+### Tính năng mới
+
+- Hiển thị số đoạn phụ đề đã dịch, giai đoạn hiện tại và thời gian chờ phản hồi.
+
+### Sửa lỗi
+
+- Dịch phụ đề bằng mô hình Riva Translate qua nhà cung cấp tương thích OpenAI;
+  giữ lại các đoạn đã dịch khi dừng và tiếp tục tác vụ.
+- Giữ vị trí cuộn khi nhật ký cập nhật và hiển thị đầy đủ trình phát cùng các
+  nút điều khiển trên cửa sổ thấp.
+
+### Thay đổi
+
+- Thêm giai đoạn `Translate` vào `Stage` trong API lõi Rust. Mã gọi kiểm tra
+  đầy đủ các biến thể cần xử lý thêm giai đoạn này.
+
 ## [3.0.0] - 2026-11-30
 
 ### Tính năng mới
@@ -225,7 +243,8 @@ Bản Dubora đầu tiên: dùng chung quy trình Rust, CLI Linux và ứng dụ
 - Cửa sổ WebView2 bị đen khi lồng tiếng.
 - Giữ video YouTube ở dạng MP4 và sửa phụ đề khi nhập.
 
-[Chưa phát hành]: https://github.com/hoangtuan2k5/dubora/compare/v3.0.0...HEAD
+[Chưa phát hành]: https://github.com/hoangtuan2k5/dubora/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v4.0.0
 [3.0.0]: https://github.com/hoangtuan2k5/dubora/releases/tag/v3.0.0
 [2.0.2]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.2
 [2.0.1]: https://github.com/hoangtuan2k5/dubora/releases/tag/v2.0.1

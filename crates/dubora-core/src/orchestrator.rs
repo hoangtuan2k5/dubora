@@ -23,7 +23,9 @@ use crate::srt::{SrtSegment, format_srt_timestamp_ms, parse_srt, write_srt};
 use crate::sync_timeline::{
     GranularSourceWord, SourceTimeline, SyncLayout, TimingMode, build_sync_layout,
 };
-use crate::translate_gemini::{create_speech_plans_for_voice, translate_srt};
+use crate::translate_gemini::{
+    create_speech_plans_for_voice, is_riva_translator, translate_srt_with_progress,
+};
 use crate::tts_azure::{
     generate_all_tts, generate_all_tts_for_aligned_utterances, generate_all_tts_for_speech_plans,
     generate_all_tts_for_unanchored_utterances, load_duration_calibration_chars_per_second,
@@ -483,6 +485,11 @@ async fn source_timeline_for_video(
     let cache_path = job_dir.join("source_transcript.json");
     let audio_path = job_dir.join("source_audio.wav");
     let cache_key = source_transcription_cache_key(video, &locale, &azure.region)?;
+    let stage = if options.translate {
+        Stage::Clean
+    } else {
+        Stage::Tts
+    };
     let cached = fs::read(&cache_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<SourceTranscriptionCache>(&bytes).ok())
@@ -494,7 +501,7 @@ async fn source_timeline_for_video(
             metrics::record_azure_transcription_audio_ms((duration * 1_000.0) as u64);
         }
         progress.event(ProgressEvent::new(
-            Stage::Tts,
+            stage,
             label,
             format!(
                 "Loaded cached Azure Fast Transcription timing ({} words).",
@@ -504,7 +511,7 @@ async fn source_timeline_for_video(
         words
     } else {
         progress.event(ProgressEvent::new(
-            Stage::Tts,
+            stage,
             label,
             format!("Extracting source audio for Azure Fast Transcription ({locale})."),
         ));
@@ -523,7 +530,7 @@ async fn source_timeline_for_video(
             bail!("Dub job cancelled");
         }
         progress.event(ProgressEvent::new(
-            Stage::Tts,
+            stage,
             label,
             "Requesting Azure Fast Transcription word timestamps.".to_owned(),
         ));
@@ -579,6 +586,11 @@ pub async fn create_dubs(
     }
     if progress.live_enabled() && options.natural_mode.is_some() {
         bail!("Live playback currently requires standard voice generation");
+    }
+    if options.natural_mode.is_some() && config.gemini.as_ref().is_some_and(is_riva_translator) {
+        bail!(
+            "Riva Translate chỉ hỗ trợ dịch; hãy tắt Natural Voice hoặc chọn mô hình AI lập kế hoạch lời nói"
+        );
     }
     if config.provider == Provider::Vieneu {
         config
@@ -785,7 +797,7 @@ async fn create_dub_for_video(
             Err(error) if options.source_timing == SourceTiming::AzureFast => {
                 let safe_reason = error.to_string().chars().take(300).collect::<String>();
                 progress.event(ProgressEvent::new(
-                    Stage::Tts,
+                    if options.translate { Stage::Clean } else { Stage::Tts },
                     &label,
                     format!(
                         "Azure Fast Transcription unavailable; falling back to caption-derived timing: {safe_reason}"
@@ -811,13 +823,14 @@ async fn create_dub_for_video(
             let cache_key = translation_cache_key(&clean_srt, gemini)?;
             let cache_hit = translated.is_file()
                 && fs::read_to_string(&cache_path).is_ok_and(|stored| stored.trim() == cache_key);
-            if !cache_hit {
-                progress.event(ProgressEvent::new(
-                    Stage::Tts,
-                    &label,
-                    "Translating indexed subtitle text before Natural Voice planning.".to_owned(),
-                ));
-                translate_srt(gemini, &clean_srt, &translated).await?;
+            if cache_hit {
+                progress.event(
+                    ProgressEvent::new(Stage::Translate, &label, "Đã dùng bản dịch phụ đề đã lưu.")
+                        .progress(source_segments.len(), source_segments.len()),
+                );
+            } else {
+                translate_srt_with_progress(gemini, &clean_srt, &translated, &label, progress)
+                    .await?;
                 fs::write(&cache_path, cache_key)?;
             }
             translated
@@ -1140,7 +1153,7 @@ async fn create_dub_for_video(
                 .gemini
                 .as_ref()
                 .context("Missing GEMINI_API_KEYS. Add Gemini API keys before translating")?;
-            translate_srt(gemini, &clean_srt, &vi_srt).await?;
+            translate_srt_with_progress(gemini, &clean_srt, &vi_srt, &label, progress).await?;
         } else {
             fs::copy(&clean_srt, &vi_srt)?;
         }
@@ -1427,7 +1440,14 @@ fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
         config
             .gemini
             .as_ref()
-            .map(|ai| ai.cache_identity())
+            .map(|ai| {
+                let identity = ai.cache_identity();
+                if options.translate && is_riva_translator(ai) {
+                    format!("{identity}:riva-en-vi-v1")
+                } else {
+                    identity
+                }
+            })
             .unwrap_or_default()
     } else {
         String::new()
@@ -1592,6 +1612,44 @@ mod tests {
 
     use super::*;
     use crate::speech_plan::NaturalMode;
+
+    #[test]
+    fn riva_translation_invalidates_previously_saved_video() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let riva = crate::config::GeminiConfig::openai_compatible(
+            "http://localhost:1234/v1",
+            "nim/nvidia/riva-translate-4b-instruct-v2",
+            "key",
+        )?;
+        let old_video = tts_cache_key(
+            "output-settings-v1",
+            "edge",
+            "",
+            &format!(
+                "true:None:CaptionDerived:true:false:false:false:{}",
+                riva.cache_identity()
+            ),
+        );
+        let config = DubConfig {
+            root: dir.path().to_owned(),
+            provider: Provider::Edge,
+            azure: None,
+            vieneu: None,
+            gemini: Some(riva),
+            ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
+        };
+        assert_ne!(
+            output_settings_identity(
+                &config,
+                DubOptions {
+                    translate: true,
+                    ..Default::default()
+                }
+            ),
+            old_video
+        );
+        Ok(())
+    }
 
     #[test]
     fn output_identity_changes_with_voice_provider_steps_and_options() {

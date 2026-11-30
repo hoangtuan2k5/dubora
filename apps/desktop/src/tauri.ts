@@ -119,7 +119,7 @@ export type FfmpegStatus = {
 
 export type DubProgress = {
   jobId: string;
-  stage: "clean" | "tts" | "audio" | "video" | "done" | "error" | "skip";
+  stage: "clean" | "translate" | "tts" | "audio" | "video" | "done" | "error" | "skip";
   video: string;
   current?: number;
   total?: number;

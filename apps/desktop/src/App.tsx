@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -162,6 +162,7 @@ function voiceSortLabel(key: VoiceSortKey) {
 
 const STAGES = [
   ["clean", "Làm sạch"],
+  ["translate", "Dịch"],
   ["tts", "Tạo giọng"],
   ["audio", "Phối âm"],
   ["video", "Đóng gói"],
@@ -169,6 +170,7 @@ const STAGES = [
 
 const stagePercent: Record<DubProgress["stage"], number> = {
   clean: 12,
+  translate: 12,
   tts: 20,
   audio: 75,
   video: 92,
@@ -761,8 +763,11 @@ function App() {
   const [mutationBusy, setMutationBusy] = useState(false);
   const mutationLock = useRef(false);
   const [showProgress, setShowProgress] = useState(true);
+  const libraryPageRef = useRef<HTMLElement>(null);
   const progressToggleRef = useRef<HTMLButtonElement>(null);
   const restoreProgressFocusRef = useRef(false);
+  const restoreProgressBottomRef = useRef<HTMLElement[]>([]);
+  const progressBottomAffinityRef = useRef(new WeakSet<HTMLElement>());
   const [query, setQuery] = useState("");
   const [libraryView, setLibraryView] = useState<LibraryView>("list");
   const [librarySort, setLibrarySort] = useState<LibrarySort>("name");
@@ -789,6 +794,7 @@ function App() {
   const [force, setForce] = useState(false);
   const [forceTts, setForceTts] = useState(false);
   const [translate, setTranslate] = useState(false);
+  const [jobTranslate, setJobTranslate] = useState(false);
   const [naturalVoice, setNaturalVoice] = useState(false);
   const [naturalMode, setNaturalMode] = useState<"sync" | "balanced" | "natural">("balanced");
   const [sourceTiming, setSourceTiming] = useState<"caption-derived" | "azure-fast">("caption-derived");
@@ -823,10 +829,30 @@ function App() {
   const [voiceSortOpen, setVoiceSortOpen] = useState(false);
   const voiceFilterRef = useRef<HTMLDivElement>(null);
   const voiceSortRef = useRef<HTMLDivElement>(null);
-  const logEndRef = useRef<HTMLDivElement>(null);
+  const consoleRef = useRef<HTMLDivElement>(null);
   const projectRootRef = useRef("");
   const scanRequestRef = useRef(0);
   const playRequestRef = useRef(0);
+
+  const toggleProgress = () => {
+    const page = libraryPageRef.current;
+    const list = page?.querySelector<HTMLElement>(".table-scroll, .video-grid-scroll");
+    restoreProgressBottomRef.current = [list, page].filter((element): element is HTMLElement => {
+      if (!element) return false;
+      const affinity = progressBottomAffinityRef.current;
+      if (!["auto", "scroll"].includes(getComputedStyle(element).overflowY)) {
+        affinity.delete(element);
+        return false;
+      }
+      const distance = element.scrollHeight - element.clientHeight;
+      const atBottom = distance > 2 ? distance - element.scrollTop <= 2 : affinity.has(element);
+      if (atBottom) affinity.add(element);
+      else affinity.delete(element);
+      return atBottom;
+    });
+    restoreProgressFocusRef.current = true;
+    setShowProgress((current) => !current);
+  };
 
   const previewVieneu = async () => {
     const request = ++vieneuPreviewRequest.current;
@@ -904,9 +930,13 @@ function App() {
     };
   }, [view, settingsSection, config.ttsProvider, config.projectRoot, config.vieneuVoice, config.vieneuSteps]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (restoreProgressFocusRef.current) {
-      progressToggleRef.current?.focus();
+      for (const element of restoreProgressBottomRef.current) {
+        if (element.isConnected) element.scrollTop = element.scrollHeight;
+      }
+      restoreProgressBottomRef.current = [];
+      progressToggleRef.current?.focus({ preventScroll: true });
       restoreProgressFocusRef.current = false;
     }
   }, [showProgress]);
@@ -1116,9 +1146,8 @@ function App() {
   }, [liveDialog]);
 
   useEffect(() => {
-    // Avoid smooth scrolling on every batch — can contribute to WebView jank.
-    logEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
-  }, [logs]);
+    if (consoleRef.current) consoleRef.current.scrollTop = consoleRef.current.scrollHeight;
+  }, [logs, showProgress]);
 
   const projectPlaylists = useMemo(
     () => savedConfig.playlists.filter((playlist) => playlist.projectRoot === savedConfig.projectRoot),
@@ -1154,10 +1183,13 @@ function App() {
   }, [libraryGroup, visibleVideos]);
 
   const progressValue = progress
-    ? progress.stage === "tts" && progress.current != null && progress.total
+    ? progress.stage === "translate" && progress.current != null && progress.total
+      ? 12 + Math.round((progress.current / progress.total) * 8)
+      : progress.stage === "tts" && progress.current != null && progress.total
       ? 20 + Math.round((progress.current / progress.total) * 48)
       : stagePercent[progress.stage]
     : 0;
+  const jobStages = STAGES.filter(([stage]) => stage !== "translate" || (progress ? jobTranslate || progress.stage === "translate" : translate));
 
   const save = async () => {
     if (!beginMutation()) return;
@@ -1554,6 +1586,7 @@ function App() {
   const run = async (targets: string[]) => {
     if (!targets.length || busy || deletingVideos) return;
     setBusy(true);
+    setJobTranslate(translate);
     setLogs([]);
     setProgress(null);
     setNotice("");
@@ -2600,7 +2633,7 @@ function App() {
             </div>
           </section>
         ) : (
-          <section className="library-page page-enter" aria-label="Thư viện">
+          <section ref={libraryPageRef} className="library-page page-enter" aria-label="Thư viện">
             <div className={`library-layout${showProgress ? "" : " progress-collapsed"}`}>
               <div className="panel control-bar">
                 <div className="youtube-import">
@@ -2884,11 +2917,12 @@ function App() {
                         {busy ? "ĐANG CHẠY" : progress?.stage === "error" ? "LỖI" : progress ? "HOÀN TẤT" : "CHỜ"}
                       </strong>
                     </div>
-                    <button ref={progressToggleRef} type="button" className="job-toggle" onClick={() => { restoreProgressFocusRef.current = true; setShowProgress(false); }} aria-expanded="true" aria-controls="job-monitor" title="Thu gọn tiến độ"><IconChevronDown size={17} /><span className="sr-only">Thu gọn tiến độ</span></button>
+                    <button ref={progressToggleRef} type="button" className="job-toggle" onClick={toggleProgress} aria-expanded="true" aria-controls="job-monitor" title="Thu gọn tiến độ"><IconChevronDown size={17} /><span className="sr-only">Thu gọn tiến độ</span></button>
                   </div>
                   <div className="current-file" data-tooltip={progress?.video}>
                     {progress?.video || progress?.message || "Chưa có job nào"}
                   </div>
+                  {progress?.stage === "translate" && <div className="translation-activity" role="status" title={progress.message}>{progress.message}</div>}
                   <div className="progress-value">
                     <strong>{progressValue}</strong>
                     <span>%</span>
@@ -2901,9 +2935,9 @@ function App() {
                 <div className="job-col job-col-stages">
                   <div className="job-col-label">Giai đoạn</div>
                   <div className="stages">
-                    {STAGES.map(([stage, label]) => {
-                      const currentIndex = STAGES.findIndex(([key]) => key === progress?.stage);
-                      const index = STAGES.findIndex(([key]) => key === stage);
+                    {jobStages.map(([stage, label]) => {
+                      const currentIndex = jobStages.findIndex(([key]) => key === progress?.stage);
+                      const index = jobStages.findIndex(([key]) => key === stage);
                       const complete =
                         progress?.stage === "done" || progress?.stage === "skip" || index < currentIndex;
                       return (
@@ -2920,7 +2954,7 @@ function App() {
                 </div>
                 <div className="job-col job-col-console">
                   <div className="job-col-label">Nhật ký</div>
-                  <div className="console" aria-label="Nhật ký job" tabIndex={0}>
+                  <div className="console" ref={consoleRef} aria-label="Nhật ký job" tabIndex={0}>
                     {logs.length ? (
                       logs.map((line, index) => (
                         <div key={`${line.jobId}-${index}`} className={line.stage}>
@@ -2934,19 +2968,18 @@ function App() {
                         <p>Nhật ký xử lý sẽ xuất hiện tại đây.</p>
                       </div>
                     )}
-                    <div ref={logEndRef} />
                   </div>
                 </div>
-              </article> : <button ref={progressToggleRef} type="button" className="panel job-monitor-collapsed" onClick={() => { restoreProgressFocusRef.current = true; setShowProgress(true); }} aria-expanded="false"><IconChevronUp size={17} /> Mở tiến độ và nhật ký <span>{busy ? "Đang chạy" : progress?.stage === "error" ? "Lỗi" : progress ? "Hoàn tất" : "Chờ"} · {progressValue}%</span></button>}
+              </article> : <button ref={progressToggleRef} type="button" className="panel job-monitor-collapsed" onClick={toggleProgress} aria-expanded="false"><IconChevronUp size={17} /> Mở tiến độ và nhật ký <span>{busy ? "Đang chạy" : progress?.stage === "error" ? "Lỗi" : progress ? "Hoàn tất" : "Chờ"} · {progressValue}%</span></button>}
             </div>
-            {activeVideo && !live && (
-              <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát video">
-                <VideoPlayer video={activeVideo} playback={playback} loading={loadingPlayback} onClose={closePlayer} />
-              </div>
-            )}
           </section>
         )}
       </main>
+      {view === "library" && activeVideo && !live && (
+        <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát video">
+          <VideoPlayer video={activeVideo} playback={playback} loading={loadingPlayback} onClose={closePlayer} />
+        </div>
+      )}
       {live && !live.background && activeVideo && (
         <div className="library-player-overlay" role="dialog" aria-modal="true" aria-label="Trình phát trực tiếp">
           <VideoPlayer
