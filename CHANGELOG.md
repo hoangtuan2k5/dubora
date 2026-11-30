@@ -11,6 +11,17 @@ heading when you want a new GitHub Release; `## [Unreleased]` is ignored.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-11-30
+
+### Changed
+
+- Select and delete multiple library videos from list or grid view, and collapse the job monitor.
+- Keep library operations bound to the displayed project and protect configuration updates between windows.
+
+### Fixed
+
+- Show the full YouTube quality label and correct the progress display.
+
 ## [2.0.1] - 2026-11-29
 
 ### Changed

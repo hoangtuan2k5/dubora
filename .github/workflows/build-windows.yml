@@ -1,5 +1,5 @@
 # Build Windows .exe + NSIS installers for Dubora desktop.
-# Pushes to main build x64/x86; pushes of verified signed tags publish releases.
+# Successful main builds publish new changelog versions with verified signed tags.
 
 name: Build Windows
 
@@ -15,6 +15,7 @@ on:
       - "Cargo.lock"
       - "CHANGELOG.md"
       - "scripts/changelog-release.py"
+      - "scripts/sign-release-tag.sh"
       - "scripts/prepare-ffmpeg-windows.ps1"
       - "scripts/prepare-ytdlp-windows.ps1"
       - "scripts/prepare-onnxruntime-windows.ps1"
@@ -166,9 +167,12 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: windows
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: dubora-windows-release
+      cancel-in-progress: false
     permissions:
       contents: write
 
@@ -176,12 +180,9 @@ jobs:
       - name: Checkout release metadata
         uses: actions/checkout@v4
 
-      - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/setup-python@v5
         with:
-          pattern: dubora-windows-*
-          path: release-assets
-          merge-multiple: true
+          python-version: "3.11"
 
       - name: Read version and notes from CHANGELOG
         id: changelog
@@ -189,9 +190,32 @@ jobs:
           version="$(python3 scripts/changelog-release.py version)"
           tag="$(python3 scripts/changelog-release.py tag)"
           title="$(python3 scripts/changelog-release.py title)"
+          python3 - "$version" <<'PYVERSION'
+          import json, sys, tomllib
+          from pathlib import Path
+          version = sys.argv[1]
+          package_lock = json.loads(Path('apps/desktop/package-lock.json').read_text())
+          cargo_lock = tomllib.loads(Path('Cargo.lock').read_text())
+          versions = [
+              tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version'],
+              json.loads(Path('apps/desktop/package.json').read_text())['version'],
+              package_lock['version'], package_lock['packages']['']['version'],
+              json.loads(Path('apps/desktop/src-tauri/tauri.conf.json').read_text())['version'],
+          ]
+          names = {'dubora-app', 'dubora-cli', 'dubora-core'}
+          locked = {package['name']: package['version'] for package in cargo_lock['package']
+                    if package['name'] in names}
+          if locked.keys() != names:
+              raise SystemExit(f'Missing workspace packages in Cargo.lock: {names - locked.keys()}')
+          versions += locked.values()
+          if any(value != version for value in versions):
+              raise SystemExit(f'Version mismatch: changelog {version}, application {versions}')
+          PYVERSION
           notes="docs/releases/${tag}.md"
           test -s "$notes" || { echo "Missing Vietnamese release notes: $notes" >&2; exit 1; }
           cp "$notes" "$RUNNER_TEMP/release-notes.md"
+          printf '\n## Changelog\n\n' >> "$RUNNER_TEMP/release-notes.md"
+          python3 scripts/changelog-release.py notes >> "$RUNNER_TEMP/release-notes.md"
           cat >> "$RUNNER_TEMP/release-notes.md" <<'EOF'
 
           ### Mã nguồn bên thứ ba
@@ -210,14 +234,58 @@ jobs:
           echo "----- notes -----"
           cat "$RUNNER_TEMP/release-notes.md"
 
+      - name: Create or validate release tag
+        id: release-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.changelog.outputs.tag }}
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            main_sha="$(git ls-remote origin refs/heads/main | cut -f1)"
+            if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+              echo 'Main has advanced; skip publishing this older build.'
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            existing="$(git ls-remote --refs origin "refs/tags/$RELEASE_TAG")"
+            if [[ -n "$existing" ]]; then
+              git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+              if [[ "$(git rev-parse "${RELEASE_TAG}^{}")" != "$GITHUB_SHA" ]]; then
+                echo 'Version already belongs to another commit; skip.'
+                echo 'publish=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            else
+              bash scripts/sign-release-tag.sh "$RELEASE_TAG" "$GITHUB_SHA"
+            fi
+          else
+            git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          fi
+          bash scripts/verify-release-tag.sh "$RELEASE_TAG" "refs/tags/${RELEASE_TAG}" "$GITHUB_SHA" "$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != "refs/tags/${RELEASE_TAG}" ]]; then
+            echo 'Pushed tag does not match the changelog.' >&2
+            exit 1
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows artifacts
+        if: steps.release-tag.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dubora-windows-*
+          path: release-assets
+          merge-multiple: true
+
       - name: Verify signed tag and publish release
+        if: steps.release-tag.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.changelog.outputs.tag }}
           RELEASE_TITLE: ${{ steps.changelog.outputs.title }}
         run: |
-          git fetch --no-tags origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
-          bash scripts/verify-release-tag.sh "$RELEASE_TAG" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_REPOSITORY"
           mapfile -d '' assets < <(find release-assets -type f -name '*.exe' -print0)
           if (( ${#assets[@]} == 0 )); then
             echo "No .exe release assets found" >&2
