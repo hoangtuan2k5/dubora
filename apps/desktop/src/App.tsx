@@ -71,6 +71,9 @@ const DEFAULT_CONFIG: AppConfig = {
   korvaVoice: "hoang_nam",
   korvaWorkers: 2,
   korvaSteps: 16,
+  vieneuVoice: "Hữu Quân",
+  vieneuSteps: 16,
+  vieneuFavorites: [],
   livePlayback: false,
   geminiKeys: "",
   aiProvider: "gemini",
@@ -82,14 +85,8 @@ const DEFAULT_CONFIG: AppConfig = {
 };
 
 const POPULAR_LOCALES = ["vi-VN", "en-US", "de-DE", "zh-CN", "ja-JP", "ko-KR", "fr-FR", "en-GB"] as const;
-const KORVA_VOICES = [
-  ["hoang_nam", "Hoàng Nam"], ["khanh_vy", "Khánh Vy"],
-  ["ngoc_huyen", "Ngọc Huyền"], ["bao_kim", "Bảo Kim"],
-  ["quang_huy", "Quang Huy"], ["huu_dat", "Hữu Đạt"],
-  ["phuong_linh", "Phương Linh"], ["gia_bao", "Gia Bảo"],
-  ["quynh_nhu", "Quỳnh Như"], ["thanh_phong", "Thanh Phong"],
-] as const;
-
+const VIENEU_RECOMMENDED = ["Hữu Quân", "Minh Quân", "Mỹ Duyên", "Xuân Tiên", "Trúc Ly"];
+const VIENEU_OTHER = ["Adam", "Ái Hân", "Đức Trí", "Mai Anh", "Anh Khôi", "Mạnh Dũng"];
 type VoiceSortKey = "name" | "locale" | "gender";
 type VoiceSortDir = "asc" | "desc";
 
@@ -814,6 +811,9 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [voices, setVoices] = useState<AzureVoice[]>([]);
+  const [previewingVieneu, setPreviewingVieneu] = useState(false);
+  const [vieneuPreviewError, setVieneuPreviewError] = useState("");
+  const vieneuPreviewAudio = useRef<HTMLAudioElement | null>(null);
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [voiceQuery, setVoiceQuery] = useState("");
   const [voiceLocale, setVoiceLocale] = useState<string | "all">("all");
@@ -1137,7 +1137,7 @@ function App() {
         setSelected(new Set());
       }
       setSavedConfig(config);
-      if (config.ttsProvider === "korva" || config.livePlayback) setNaturalVoice(false);
+      if (config.ttsProvider !== "azure" || config.livePlayback) setNaturalVoice(false);
       const status = await api.ffmpegStatus();
       setFfmpeg(status);
       const scanned = await scan(config.projectRoot);
@@ -2117,24 +2117,25 @@ function App() {
               </article>
 
               <article className="panel config-panel" hidden={settingsSection !== "voice"}>
-                <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn Azure hoặc KorvaTTS chạy trên máy, không cần API key.</p></div></div>
+                <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn Azure hoặc VieNeu Nano chạy trên máy.</p></div></div>
                 <label>TTS provider</label>
                 <div id="tts-provider" className="provider-options" role="group" aria-label="TTS provider">
-                  {([['azure', 'Azure Speech', 'Giọng chất lượng cao qua Azure'], ['korva', 'KorvaTTS', 'Miễn phí, chạy trên máy']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.ttsProvider === id ? "selected" : ""}`} aria-pressed={config.ttsProvider === id} onClick={() => setConfig({ ...config, ttsProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
+                  {([['azure', 'Azure Speech', 'Giọng chất lượng cao qua Azure'], ['vieneu', 'VieNeu Nano', 'Miễn phí, chạy trên máy']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.ttsProvider === id ? "selected" : ""}`} aria-pressed={config.ttsProvider === id} onClick={() => setConfig({ ...config, ttsProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
                 </div>
-                {config.ttsProvider === "korva" && (
-                  <>
-                    <label htmlFor="korva-voice">Giọng KorvaTTS</label>
-                    <select id="korva-voice" value={config.korvaVoice} onChange={(event) => setConfig({ ...config, korvaVoice: event.target.value })}>
-                      {KORVA_VOICES.map(([voice, label]) => <option value={voice} key={voice}>{label}</option>)}
-                    </select>
-                    <label htmlFor="korva-workers">Số đoạn tạo đồng thời</label>
-                    <input id="korva-workers" type="number" min="1" max="8" step="1" value={config.korvaWorkers} onChange={(event) => setConfig({ ...config, korvaWorkers: Number(event.target.value) })} />
-                    <label htmlFor="korva-steps">Số bước tạo giọng</label>
-                    <input id="korva-steps" type="number" min="16" max="32" step="1" value={config.korvaSteps} onChange={(event) => setConfig({ ...config, korvaSteps: Number(event.target.value) })} />
-                    <p>Lần đầu sử dụng cần tải model khoảng 382 MiB. Nhiều đoạn đồng thời dùng thêm RAM; ít bước hơn có thể nhanh hơn.</p>
-                  </>
-                )}
+                {config.ttsProvider === "vieneu" && <>
+                  <label htmlFor="vieneu-voice">Giọng VieNeu Nano</label>
+                  <select className="vieneu-input" id="vieneu-voice" value={config.vieneuVoice} onChange={(event) => setConfig({ ...config, vieneuVoice: event.target.value })}>
+                    <optgroup label="Đề xuất">{VIENEU_RECOMMENDED.map((voice) => <option key={voice} value={voice}>{config.vieneuFavorites.includes(voice) ? "★ " : ""}{voice}</option>)}</optgroup>
+                    {VIENEU_OTHER.some((voice) => config.vieneuFavorites.includes(voice)) && <optgroup label="Yêu thích">{VIENEU_OTHER.filter((voice) => config.vieneuFavorites.includes(voice)).map((voice) => <option key={voice} value={voice}>★ {voice}</option>)}</optgroup>}
+                    <optgroup label="Các giọng khác">{VIENEU_OTHER.filter((voice) => !config.vieneuFavorites.includes(voice)).map((voice) => <option key={voice} value={voice}>{voice}</option>)}</optgroup>
+                  </select>
+                  <button type="button" className="secondary-button vieneu-action" aria-pressed={config.vieneuFavorites.includes(config.vieneuVoice)} onClick={() => setConfig({ ...config, vieneuFavorites: config.vieneuFavorites.includes(config.vieneuVoice) ? config.vieneuFavorites.filter((v) => v !== config.vieneuVoice) : [...config.vieneuFavorites, config.vieneuVoice] })}>{config.vieneuFavorites.includes(config.vieneuVoice) ? "★ Đã yêu thích" : "☆ Thêm vào yêu thích"}</button>
+                  <label htmlFor="vieneu-steps">Số bước tạo giọng (8–32)</label>
+                  <input className="vieneu-input" id="vieneu-steps" type="number" min="8" max="32" step="1" value={config.vieneuSteps} onChange={(event) => setConfig({ ...config, vieneuSteps: Number(event.target.value) })} />
+                  <button type="button" className="secondary-button vieneu-action" disabled={previewingVieneu || !config.projectRoot || !Number.isInteger(config.vieneuSteps) || config.vieneuSteps < 8 || config.vieneuSteps > 32} onClick={async () => { setPreviewingVieneu(true); setVieneuPreviewError(""); try { vieneuPreviewAudio.current?.pause(); const path = await api.previewVieneu(config.projectRoot, config.vieneuVoice, config.vieneuSteps); const audio = new Audio(convertFileSrc(path)); vieneuPreviewAudio.current = audio; await audio.play(); } catch (error) { setVieneuPreviewError(String(error)); } finally { setPreviewingVieneu(false); } }}>{previewingVieneu ? "Đang tạo mẫu…" : "Nghe thử giọng"}</button>
+                  {vieneuPreviewError && <p role="alert">{vieneuPreviewError}</p>}
+                  <p>Lần đầu cần tải model và từ điển. Lưu thiết lập để giữ giọng yêu thích.</p>
+                </>}
                 <label className="live-setting">
                   <input type="checkbox" checked={config.livePlayback} onChange={(event) => {
                     setConfig({ ...config, livePlayback: event.target.checked });
@@ -2684,7 +2685,7 @@ function App() {
                     body="AI lập Speech Plan, Azure nhận SSML theo khả năng giọng và Dubora chỉ kéo giãn âm thanh trong giới hạn an toàn."
                     hint="Cần cấu hình provider AI. Mặc định Cân bằng: block giải thích chỉ được dịch chuyển tối đa 250 ms trong cùng sync island."
                     checked={naturalVoice}
-                    disabled={(!aiReady || savedConfig.ttsProvider === "korva" || savedConfig.livePlayback) && !naturalVoice}
+                    disabled={(!aiReady || savedConfig.ttsProvider !== "azure" || savedConfig.livePlayback) && !naturalVoice}
                     onChange={setNaturalVoice}
                   />
                   {naturalVoice && (

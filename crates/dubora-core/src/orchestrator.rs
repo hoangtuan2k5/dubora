@@ -574,7 +574,9 @@ pub async fn create_dubs(
     if config.provider == Provider::Edge {
         bail!("Edge TTS is not available in the Rust MVP; use --provider azure");
     }
-    if config.provider == Provider::Korva && options.natural_mode.is_some() {
+    if matches!(config.provider, Provider::Korva | Provider::Vieneu)
+        && options.natural_mode.is_some()
+    {
         bail!("Natural Voice currently requires Azure Speech");
     }
     if progress.live_enabled() && options.natural_mode.is_some() {
@@ -585,6 +587,13 @@ pub async fn create_dubs(
             .korva
             .as_ref()
             .context("Missing KorvaTTS settings")?
+            .validate()?;
+    }
+    if config.provider == Provider::Vieneu {
+        config
+            .vieneu
+            .as_ref()
+            .context("Missing VieNeu settings")?
             .validate()?;
     }
 
@@ -1169,6 +1178,19 @@ async fn create_dub_for_video(
                 )
                 .await?;
             }
+            Provider::Vieneu => {
+                let vieneu = config.vieneu.as_ref().context("Missing VieNeu settings")?;
+                crate::tts_vieneu::generate_all_tts(
+                    vieneu,
+                    &config.root,
+                    &config.ffmpeg,
+                    &vi_srt,
+                    &tts_dir,
+                    &label,
+                    progress,
+                )
+                .await?;
+            }
             Provider::Edge => bail!("Edge TTS is not available in the Rust MVP"),
         }
     }
@@ -1420,6 +1442,18 @@ fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
                 )
             })
             .unwrap_or_default(),
+        Provider::Vieneu => config
+            .vieneu
+            .as_ref()
+            .map(|v| {
+                format!(
+                    "vieneu:{}:{}:{}",
+                    crate::tts_vieneu::REVISION,
+                    v.voice,
+                    v.steps
+                )
+            })
+            .unwrap_or_default(),
         Provider::Edge => "edge".to_owned(),
     };
     let ai = if options.translate || options.natural_mode.is_some() {
@@ -1595,6 +1629,7 @@ mod tests {
     #[test]
     fn output_identity_changes_with_voice_provider_steps_and_options() {
         let mut config = DubConfig {
+            vieneu: None,
             root: PathBuf::from("test"),
             provider: Provider::Korva,
             azure: None,

@@ -8,6 +8,10 @@ fn main() {
                 path.display()
             );
         }
+        assert!(
+            std::path::Path::new("resources/sea-g2p/sea_g2p_rs.dll").is_file(),
+            "missing SEA-G2P DLL; run scripts/prepare-sea-g2p-windows.ps1 first"
+        );
         for name in ["onnxruntime.dll", "LICENSE"] {
             let path = std::path::Path::new("resources/onnxruntime").join(name);
             assert!(

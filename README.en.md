@@ -10,8 +10,8 @@ Create Vietnamese dubbed videos from video files and matching SRT subtitles.
 
 1. Open the link above and find **Assets**.
 2. For 64-bit Windows, download `Dubora-x64-installer-…-setup.exe` and run the installer.
-3. Open Dubora, choose a project folder, and select Azure Speech or KorvaTTS in
-   **Thiết lập** (Settings). Azure requires a Speech key; KorvaTTS runs locally
+3. Open Dubora, choose a project folder, and select Azure Speech or VieNeu Nano in
+   **Thiết lập** (Settings). Azure requires a Speech key; VieNeu Nano runs locally
    without a key. Configure an AI provider for subtitle translation or Natural Voice.
 
 The installer includes FFmpeg, yt-dlp, and ONNX Runtime; Rust, Python, and Node.js are not required.
@@ -33,13 +33,13 @@ The pipeline:
 2. Find the matching `.srt` file in `assets/srt/`.
 3. Clean rolling/duplicated subtitles.
 4. Treat cleaned subtitles as Vietnamese by default.
-5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest by default, or KorvaTTS on desktop.
+5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest by default, or VieNeu Nano on desktop.
 6. Build final MP4 with Vietnamese audio only.
 7. Write a companion Vietnamese SRT beside the MP4 with the same basename for player auto-loading.
    Natural Voice groups complete sentences and times them to rendered speech; the legacy pipeline
    copies the cleaned Vietnamese SRT.
 
-See [KorvaTTS and live playback](docs/korvatts-live.md) for setup and playback behavior.
+VieNeu Nano downloads its model on first use. Settings let users choose a voice, save favorites, select 8–32 steps, and preview speech.
 
 The Rust implementation ships one shared pipeline through:
 
@@ -55,7 +55,7 @@ files remain as compatibility entry points, so existing commands such as
 
 Prerequisites:
 
-- Rust 1.85+
+- Rust 1.88+
 - FFmpeg and FFprobe available in `PATH`
 - FFmpeg must include the `rubberband` audio filter
 - `yt-dlp` available in `PATH` to import a YouTube video and its subtitle
@@ -247,7 +247,7 @@ playlist entries.
 ### Build via GitHub Actions (recommended)
 
 Workflow: `.github/workflows/build-windows.yml` (runs on `windows-latest`).
-Pushes to `main` that match the workflow's path filters build both `x64` and `x86`
+Pushes to `main` that match the workflow's path filters build the `x64`
 targets. A pushed tag with a GitHub-verified signature triggers the release job,
 which checks that the tag points to the build commit, reads the version from
 `CHANGELOG.md` and Vietnamese notes from `docs/releases/`, and publishes NSIS
@@ -264,11 +264,10 @@ gh workflow run "Build Windows"
 gh run watch
 # Download artifacts when finished:
 gh run download -n dubora-windows-x64
-gh run download -n dubora-windows-x86
 ```
 
-Release assets include architecture-specific NSIS installers
-(`Dubora-x64-installer-*.exe`, `Dubora-x86-installer-*.exe`) and raw app
+Release assets include 64-bit NSIS installers
+(`Dubora-x64-installer-*.exe`) and raw app
 binaries when present.
 
 ### Build locally on Windows
@@ -276,6 +275,8 @@ binaries when present.
 ```powershell
 .\scripts\prepare-ffmpeg-windows.ps1
 .\scripts\prepare-ytdlp-windows.ps1
+.\scripts\prepare-onnxruntime-windows.ps1
+.\scripts\prepare-sea-g2p-windows.ps1
 cd apps\desktop
 npm install
 npm run tauri build

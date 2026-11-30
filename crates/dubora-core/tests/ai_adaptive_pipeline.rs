@@ -140,6 +140,7 @@ async fn translation_recovers_from_small_model_output_and_builds_video() -> Resu
     });
 
     let config = DubConfig {
+        vieneu: None,
         root: root.clone(),
         provider: Provider::Korva,
         azure: None,

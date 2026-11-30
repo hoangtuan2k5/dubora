@@ -19,5 +19,7 @@ apps/desktop/src-tauri/resources/yt-dlp/*
 !apps/desktop/src-tauri/resources/yt-dlp/README.md
 apps/desktop/src-tauri/resources/onnxruntime/*
 !apps/desktop/src-tauri/resources/onnxruntime/README.md
+apps/desktop/src-tauri/resources/sea-g2p/*
+!apps/desktop/src-tauri/resources/sea-g2p/README.md
 *.vi-dub.mp4
 .DS_Store

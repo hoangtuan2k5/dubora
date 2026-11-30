@@ -20,6 +20,8 @@ pub mod tts_azure;
 pub mod tts_cache;
 pub mod tts_korva;
 mod tts_korva_backend;
+pub mod tts_vieneu;
+mod tts_vieneu_backend;
 pub mod utterance;
 pub mod youtube;
 

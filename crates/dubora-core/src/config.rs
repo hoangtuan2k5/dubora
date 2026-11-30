@@ -21,6 +21,7 @@ pub enum Provider {
     Azure,
     Edge,
     Korva,
+    Vieneu,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +218,7 @@ pub struct DubConfig {
     pub provider: Provider,
     pub azure: Option<AzureConfig>,
     pub korva: Option<KorvaConfig>,
+    pub vieneu: Option<crate::tts_vieneu::VieNeuConfig>,
     pub gemini: Option<GeminiConfig>,
     pub ffmpeg: FfmpegPaths,
 }

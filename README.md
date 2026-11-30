@@ -10,8 +10,8 @@ Tạo video lồng tiếng Việt từ video và phụ đề SRT tương ứng.
 
 1. Mở link trên và tìm mục **Assets**.
 2. Với Windows 64-bit, tải `Dubora-x64-installer-…-setup.exe` rồi chạy để cài đặt.
-3. Mở Dubora, chọn thư mục dự án và chọn Azure Speech hoặc KorvaTTS trong **Thiết lập**.
-   Azure cần Speech key; KorvaTTS chạy trên máy, không cần key. Cấu hình provider AI
+3. Mở Dubora, chọn thư mục dự án và chọn Azure Speech hoặc VieNeu Nano trong **Thiết lập**.
+   Azure cần Speech key; VieNeu Nano chạy trên máy, không cần key. Cấu hình provider AI
    nếu dùng dịch phụ đề hoặc Natural Voice.
 
 Installer đã kèm FFmpeg, yt-dlp và ONNX Runtime; không cần cài Rust, Python hay Node.js để dùng.
@@ -33,14 +33,13 @@ Quy trình xử lý:
 2. Tìm file `.srt` tương ứng trong `assets/srt/`.
 3. Làm sạch phụ đề cuộn và nội dung trùng lặp.
 4. Mặc định coi phụ đề đã làm sạch là tiếng Việt.
-5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest (mặc định), hoặc KorvaTTS trên desktop.
+5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest (mặc định), hoặc VieNeu Nano trên desktop.
 6. Tạo MP4 với hình ảnh gốc và âm thanh tiếng Việt.
 7. Ghi phụ đề tiếng Việt cạnh MP4, cùng tên gốc để trình phát tự nhận diện.
    Natural Voice gộp câu hoàn chỉnh và đặt thời gian theo lời nói đã render;
    pipeline cũ sao chép phụ đề tiếng Việt đã làm sạch.
 
-Thiết lập KorvaTTS và cách xem trong khi tạo giọng được mô tả tại
-[KorvaTTS and live playback](docs/korvatts-live.md).
+VieNeu Nano tải model khi dùng lần đầu; người dùng có thể chọn giọng, lưu yêu thích, chọn 8–32 bước và nghe thử trong Thiết lập.
 
 Bản Rust dùng chung một pipeline cho:
 
@@ -56,7 +55,7 @@ gốc vẫn giữ vai trò entry point tương thích, nên các lệnh như
 
 Yêu cầu:
 
-- Rust 1.85 trở lên.
+- Rust 1.88 trở lên.
 - FFmpeg và FFprobe có trong `PATH`.
 - FFmpeg có filter âm thanh `rubberband`.
 - `yt-dlp` có trong `PATH` nếu cần nhập video và phụ đề từ YouTube.
@@ -260,7 +259,7 @@ theo từng thư mục gốc dự án. Đổi tên hoặc xóa video cũng cập
 ### Build bằng GitHub Actions (khuyến nghị)
 
 Workflow `.github/workflows/build-windows.yml` chạy trên `windows-latest`.
-Push vào `main` khớp bộ lọc đường dẫn sẽ build cả `x64` và `x86`. Khi đẩy
+Push vào `main` khớp bộ lọc đường dẫn sẽ build Windows `x64`. Khi đẩy
 tag đã ký và được GitHub xác minh, workflow kiểm tra tag trỏ đến commit build,
 đọc phiên bản từ `CHANGELOG.md` và ghi chú tiếng Việt trong `docs/releases/`,
 rồi tạo release với NSIS installer và file `.exe` portable. File build được đưa
@@ -276,11 +275,10 @@ gh workflow run "Build Windows"
 gh run watch
 # Tải artifact khi hoàn tất:
 gh run download -n dubora-windows-x64
-gh run download -n dubora-windows-x86
 ```
 
-Release asset gồm NSIS installer riêng cho từng kiến trúc
-(`Dubora-x64-installer-*.exe`, `Dubora-x86-installer-*.exe`) và binary ứng
+Release asset gồm NSIS installer 64-bit
+(`Dubora-x64-installer-*.exe`) và binary ứng
 dụng riêng nếu có.
 
 ### Build cục bộ trên Windows
@@ -288,6 +286,8 @@ dụng riêng nếu có.
 ```powershell
 .\scripts\prepare-ffmpeg-windows.ps1
 .\scripts\prepare-ytdlp-windows.ps1
+.\scripts\prepare-onnxruntime-windows.ps1
+.\scripts\prepare-sea-g2p-windows.ps1
 cd apps\desktop
 npm install
 npm run tauri build

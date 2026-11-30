@@ -195,6 +195,7 @@ async fn live_waits_for_save_choice_and_preserves_previous_output() -> Result<()
     fs::write(&output, b"previous video")?;
     fs::write(&subtitle, b"previous subtitle")?;
     let config = DubConfig {
+        vieneu: None,
         root: root.clone(),
         provider: Provider::Korva,
         azure: None,

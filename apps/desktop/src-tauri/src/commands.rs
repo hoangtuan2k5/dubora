@@ -73,6 +73,9 @@ pub struct AppConfig {
     pub korva_voice: String,
     pub korva_workers: usize,
     pub korva_steps: usize,
+    pub vieneu_voice: String,
+    pub vieneu_steps: usize,
+    pub vieneu_favorites: Vec<String>,
     pub live_playback: bool,
     pub gemini_keys: String,
     pub ai_provider: String,
@@ -104,6 +107,9 @@ impl Default for AppConfig {
             korva_voice: "hoang_nam".to_owned(),
             korva_workers: 2,
             korva_steps: 16,
+            vieneu_voice: "Hữu Quân".to_owned(),
+            vieneu_steps: 16,
+            vieneu_favorites: Vec::new(),
             live_playback: false,
             gemini_keys: String::new(),
             ai_provider: "gemini".to_owned(),
@@ -363,7 +369,7 @@ pub fn save_config(
     if root.is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
     }
-    if !matches!(config.tts_provider.as_str(), "azure" | "korva") {
+    if !matches!(config.tts_provider.as_str(), "azure" | "korva" | "vieneu") {
         return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned());
     }
     KorvaConfig {
@@ -374,6 +380,15 @@ pub fn save_config(
     }
     .validate()
     .map_err(|error| format!("{error:#}"))?;
+    dubora_core::tts_vieneu::validate_voice_and_steps(&config.vieneu_voice, config.vieneu_steps)
+        .map_err(|e| format!("{e:#}"))?;
+    if config
+        .vieneu_favorites
+        .iter()
+        .any(|v| !dubora_core::tts_vieneu::VOICES.contains(&v.as_str()))
+    {
+        return Err("Giọng yêu thích không hợp lệ".into());
+    }
     let created_dirs = dubora_core::ensure_project_layout(Path::new(root))
         .map_err(|error| format!("{error:#}"))?;
     write_config_if_current(&config_path(&app)?, &expected_config, &config)?;
@@ -775,6 +790,68 @@ pub fn default_azure_voice() -> String {
     AZURE_VOICE.to_owned()
 }
 
+fn vieneu_config(
+    app: &AppHandle,
+    voice: String,
+    steps: usize,
+) -> Result<dubora_core::tts_vieneu::VieNeuConfig, String> {
+    let resource = app.path().resource_dir().map_err(|e| e.to_string())?;
+    let runtime_path = std::env::var_os("ORT_DYLIB_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            resource.join("onnxruntime").join(if cfg!(windows) {
+                "onnxruntime.dll"
+            } else {
+                "libonnxruntime.so"
+            })
+        });
+    let g2p_path = std::env::var_os("VIENEU_G2P")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            resource.join("sea-g2p").join(if cfg!(windows) {
+                "sea_g2p_rs.dll"
+            } else {
+                "libsea_g2p_rs.so"
+            })
+        });
+    let config = dubora_core::tts_vieneu::VieNeuConfig {
+        voice,
+        steps,
+        runtime_path,
+        g2p_path,
+    };
+    config.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn preview_vieneu(
+    app: AppHandle,
+    root: String,
+    voice: String,
+    steps: usize,
+) -> Result<String, String> {
+    if root.trim().is_empty() {
+        return Err("Hãy chọn thư mục dự án trước khi nghe thử".into());
+    }
+    let config = vieneu_config(&app, voice, steps)?;
+    let root = PathBuf::from(root.trim());
+    let ffmpeg = FfmpegPaths::resolve(app.path().resource_dir().ok().as_deref());
+    let id = dubora_core::tts_vieneu::VOICES
+        .iter()
+        .position(|voice| *voice == config.voice)
+        .ok_or("Giọng không hợp lệ")?;
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
+        let directory = root.join("work/.voice-preview").join(format!("{id}-{}", config.steps));
+        fs::create_dir_all(&directory)?;
+        let input = directory.join("preview.srt");
+        fs::write(&input, "1\n00:00:00,000 --> 00:00:15,000\nXin chào các bạn. Trong bài học này, chúng ta sẽ tạo ứng dụng Spring Boot và gọi REST API.\n")?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        rt.block_on(dubora_core::tts_vieneu::generate_all_tts(&config, &root, &ffmpeg, &input, &directory, "preview", &dubora_core::progress::NoopProgress))?;
+        Ok(directory.join("seg_1.mp3").to_string_lossy().into_owned())
+    }).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, String> {
     let saved = read_config(&config_path(&app)?)?;
@@ -804,11 +881,12 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     let provider = match saved.tts_provider.as_str() {
         "azure" => Provider::Azure,
         "korva" => Provider::Korva,
+        "vieneu" => Provider::Vieneu,
         _ => return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned()),
     };
-    if provider == Provider::Korva && request.natural_voice {
+    if matches!(provider, Provider::Korva | Provider::Vieneu) && request.natural_voice {
         return Err(
-            "Natural Voice hiện cần Azure Speech; hãy tắt tùy chọn này khi dùng KorvaTTS."
+            "Natural Voice hiện cần Azure Speech; hãy tắt tùy chọn này khi dùng giọng cục bộ."
                 .to_owned(),
         );
     }
@@ -845,6 +923,11 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
         provider,
         azure,
         korva,
+        vieneu: if provider == Provider::Vieneu {
+            Some(vieneu_config(&app, saved.vieneu_voice, saved.vieneu_steps)?)
+        } else {
+            None
+        },
         gemini: (request.translate || request.natural_voice)
             .then(|| match saved.ai_provider.as_str() {
                 "gemini" => GeminiConfig::new(dubora_core::translate_gemini::parse_keys(
@@ -1271,8 +1354,14 @@ fn read_config(path: &Path) -> Result<AppConfig, String> {
 
 fn read_config_unlocked(path: &Path) -> Result<AppConfig, String> {
     match fs::read(path) {
-        Ok(contents) => serde_json::from_slice(&contents)
-            .map_err(|error| format!("Không thể đọc {}: {error}", path.display())),
+        Ok(contents) => {
+            let mut config: AppConfig = serde_json::from_slice(&contents)
+                .map_err(|error| format!("Không thể đọc {}: {error}", path.display()))?;
+            if config.tts_provider == "korva" {
+                config.tts_provider = "vieneu".to_owned();
+            }
+            Ok(config)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
         Err(error) => Err(format!("Không thể đọc {}: {error}", path.display())),
     }
@@ -1575,10 +1664,13 @@ mod tests {
             azure_region: "southeastasia".to_owned(),
             azure_voice: AZURE_VOICE.to_owned(),
             azure_voice_style: "chat".to_owned(),
-            tts_provider: "korva".to_owned(),
+            tts_provider: "vieneu".to_owned(),
             korva_voice: "khanh_vy".to_owned(),
             korva_workers: 3,
             korva_steps: 24,
+            vieneu_voice: "Mỹ Duyên".to_owned(),
+            vieneu_steps: 24,
+            vieneu_favorites: vec!["Mỹ Duyên".to_owned()],
             live_playback: true,
             gemini_keys: "key1,key2".to_owned(),
             ai_provider: "openai-compatible".to_owned(),
@@ -1602,6 +1694,8 @@ mod tests {
         assert_eq!(loaded.tts_provider, "azure");
         assert_eq!(loaded.korva_workers, 2);
         assert_eq!(loaded.korva_steps, 16);
+        fs::write(&legacy_path, br#"{"ttsProvider":"korva"}"#).unwrap();
+        assert_eq!(read_config(&legacy_path).unwrap().tts_provider, "vieneu");
         assert!(!loaded.live_playback);
         assert_eq!(
             loaded.gemini_model,

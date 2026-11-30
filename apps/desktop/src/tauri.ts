@@ -11,10 +11,13 @@ export type AppConfig = {
   azureVoice: string;
   /** Optional expressive style supported by the selected Azure voice. */
   azureVoiceStyle: string;
-  ttsProvider: "azure" | "korva";
+  ttsProvider: "azure" | "vieneu";
   korvaVoice: string;
   korvaWorkers: number;
   korvaSteps: number;
+  vieneuVoice: string;
+  vieneuSteps: number;
+  vieneuFavorites: string[];
   livePlayback: boolean;
   geminiKeys: string;
   aiProvider: "gemini" | "openai-compatible";
@@ -162,6 +165,7 @@ export const api = {
   listVoices: (azureKey: string, azureRegion: string) =>
     invoke<AzureVoice[]>("list_voices", { request: { azureKey, azureRegion } }),
   defaultAzureVoice: () => invoke<string>("default_azure_voice"),
+  previewVieneu: (root: string, voice: string, steps: number) => invoke<string>("preview_vieneu", { root, voice, steps }),
   startDub: (
     root: string,
     expectedConfig: AppConfig,

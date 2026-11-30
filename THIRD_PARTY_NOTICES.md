@@ -45,6 +45,14 @@ are available from the yt-dlp project. The installer includes the pinned
 - ONNX Runtime: <https://github.com/microsoft/onnxruntime>
 - Supertonic Rust runtime: <https://github.com/TheoSlater/supertonic-rs>
 - KorvaTTS: <https://github.com/dogenthq/KorvaTTS>
+- SEA-G2P: <https://github.com/pnnbao97/sea-g2p>
+- VieNeu-TTS: <https://github.com/pnnbao97/VieNeu-TTS>
+
+VieNeu-TTS v3 Nano model and preset voices are downloaded at pinned revisions.
+The VieNeu Nano inference and audio edge-trimming implementation follows
+VieNeu-TTS (Apache-2.0); its license is included in `third_party/vieneu/LICENSE`.
+SEA-G2P is Apache-2.0 licensed; its license is included in
+`third_party/sea-g2p/LICENSE` and its Windows library is bundled with the app.
 
 KorvaTTS model files are downloaded from the model author's Hugging Face
 repository at a pinned revision and verified by SHA-256. The author describes
