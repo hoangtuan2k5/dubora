@@ -142,16 +142,18 @@ export type LibraryMutationResult = {
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
-  saveConfig: (config: AppConfig) => invoke<SaveConfigResult>("save_config", { config }),
+  saveConfig: (config: AppConfig, expectedConfig: AppConfig) => invoke<SaveConfigResult>("save_config", { config, expectedConfig }),
   scanVideos: (root: string) => invoke<VideoInfo[]>("scan_videos", { root }),
-  importYoutube: (url: string, quality: string) =>
-    invoke<YoutubeImportResult>("import_youtube", { request: { url, quality } }),
-  renameVideo: (relativePath: string, newStem: string) =>
-    invoke<LibraryMutationResult>("rename_video", { request: { relativePath, newStem } }),
-  deleteVideo: (relativePath: string) =>
-    invoke<LibraryMutationResult>("delete_video", { relativePath }),
-  getVideoPlayback: (relativePath: string) =>
-    invoke<VideoPlayback>("get_video_playback", { relativePath }),
+  importYoutube: (root: string, url: string, quality: string) =>
+    invoke<YoutubeImportResult>("import_youtube", { request: { root, url, quality } }),
+  renameVideo: (root: string, relativePath: string, newStem: string) =>
+    invoke<LibraryMutationResult & { config: AppConfig }>("rename_video", { request: { root, relativePath, newStem } }),
+  deleteVideo: (root: string, relativePath: string) =>
+    invoke<LibraryMutationResult>("delete_video", { root, relativePath }),
+  removeDeletedFromPlaylists: (root: string, paths: string[]) =>
+    invoke<AppConfig>("remove_deleted_from_playlists", { root, paths }),
+  getVideoPlayback: (root: string, relativePath: string) =>
+    invoke<VideoPlayback>("get_video_playback", { root, relativePath }),
   getLivePlayback: (jobId: string) => invoke<LivePlayback | null>("get_live_playback", { jobId }),
   setLiveSave: (liveId: string, save: boolean) => invoke<void>("set_live_save", { liveId, save }),
   decideLiveSave: (liveId: string, save: boolean) => invoke<void>("decide_live_save", { liveId, save }),
@@ -161,6 +163,8 @@ export const api = {
     invoke<AzureVoice[]>("list_voices", { request: { azureKey, azureRegion } }),
   defaultAzureVoice: () => invoke<string>("default_azure_voice"),
   startDub: (
+    root: string,
+    expectedConfig: AppConfig,
     targets: string[],
     force: boolean,
     forceTts: boolean,
@@ -174,6 +178,8 @@ export const api = {
   ) =>
     invoke<string>("start_dub", {
       request: {
+        root,
+        expectedConfig,
         targets,
         force,
         forceTts,

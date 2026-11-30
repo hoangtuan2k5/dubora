@@ -19,6 +19,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
             commands::save_config,
+            commands::remove_deleted_from_playlists,
             commands::scan_videos,
             commands::rename_video,
             commands::delete_video,

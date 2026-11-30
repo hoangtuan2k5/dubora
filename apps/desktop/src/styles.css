@@ -1189,6 +1189,8 @@ h1 {
   height: 100%;
 }
 
+.library-layout.progress-collapsed { grid-template-rows: auto minmax(0, 1fr) auto; }
+
 .hub-page {
   flex: 1;
   min-height: 0;
@@ -1541,7 +1543,7 @@ h1 {
 
 .youtube-import select {
   flex: none;
-  max-width: 102px;
+  width: 120px;
   height: 32px;
   padding: 0 24px 0 8px;
   border: 1px solid var(--line);
@@ -2217,6 +2219,12 @@ input[type="checkbox"] {
     var(--panel);
 }
 
+.job-toggle { display: grid; place-items: center; padding: 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--panel-raised); }
+.job-toggle:hover, .job-monitor-collapsed:hover { color: var(--cyan); }
+.job-monitor-collapsed { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 14px; color: var(--text); text-align: left; }
+.job-monitor-collapsed span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.library-tools .bulk-delete { color: var(--red); }
+
 .job-col {
   min-width: 0;
   min-height: 0;
@@ -2237,8 +2245,7 @@ input[type="checkbox"] {
 }
 
 .progress-head,
-.progress-head > div,
-.job-time {
+.progress-head > div {
   display: flex;
   align-items: center;
 }
@@ -2270,11 +2277,6 @@ input[type="checkbox"] {
   letter-spacing: 0.08em;
 }
 
-.job-time {
-  gap: 4px;
-  flex: none;
-}
-
 .current-file {
   margin-top: 10px;
   overflow: hidden;
@@ -2296,7 +2298,7 @@ input[type="checkbox"] {
   font-family: Consolas, monospace;
   font-size: 34px;
   font-weight: 400;
-  letter-spacing: -0.09em;
+  letter-spacing: normal;
   line-height: 1;
 }
 
@@ -2870,15 +2872,6 @@ button.guide-link:hover {
     width: 170px;
   }
 
-  .progress-panel.job-monitor {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .job-col-console {
-    grid-column: 1 / -1;
-    border-left: 0;
-    border-top: 1px solid var(--line-soft);
-  }
 }
 
 @media (max-width: 920px) {
@@ -3037,7 +3030,10 @@ button.guide-link:hover {
   .youtube-import {
     width: 100%;
     flex: 1 1 100%;
+    flex-wrap: wrap;
   }
+
+  .youtube-import input { flex: 1 1 180px; }
 
   .control-bar-actions {
     width: 100%;
