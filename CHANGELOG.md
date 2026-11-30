@@ -11,6 +11,12 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.1.1] - 2026-11-30
+
+### Sửa lỗi
+
+- Giảm lỗi `429 Too Many Requests` khi dịch bằng Google Translate miễn phí: thêm endpoint dự phòng `clients5.google.com`, tăng kích thước batch lên 20 câu và giãn cách giữa các lần gọi.
+
 ## [4.1.0] - 2026-11-30
 
 ### Tính năng mới

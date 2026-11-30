@@ -66,10 +66,11 @@ impl Drop for TestGeminiResponderGuard {
 }
 const TRANSLATE_BATCH_SIZE: usize = 200;
 const TRANSLATE_FALLBACK_BATCH_SIZE: usize = 20;
-const GOOGLE_TRANSLATE_BATCH_SIZE: usize = 15;
+const GOOGLE_TRANSLATE_BATCH_SIZE: usize = 20;
 const GOOGLE_TRANSLATE_FALLBACK_BATCH_SIZE: usize = 5;
-const GOOGLE_TRANSLATE_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
-const GOOGLE_TRANSLATE_USER_AGENT: &str = "Mozilla/5.0";
+const GOOGLE_TRANSLATE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const GOOGLE_TRANSLATE_GTX_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
+const GOOGLE_TRANSLATE_CHROME_ENDPOINT: &str = "https://clients5.google.com/translate_a/t";
 
 #[derive(Debug)]
 struct SmallerBatch;
@@ -1443,7 +1444,7 @@ async fn translate_google_batch(
     temporary
         .persist(&cache_path)
         .with_context(|| format!("Failed to checkpoint AI batch {}", cache_path.display()))?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
     Ok(Some(translated_segments))
 }
 
@@ -1507,74 +1508,113 @@ async fn request_google_translate(client: &reqwest::Client, text: &str) -> Resul
     }
 
     record_gemini_request(GeminiRequestKind::Translation, text.len());
+    let endpoints = [GoogleEndpoint::Gtx, GoogleEndpoint::ChromeExt];
+    let mut last_error = None;
     for attempt in 0..GEMINI_ATTEMPTS {
-        let response = client
-            .get(GOOGLE_TRANSLATE_ENDPOINT)
-            .header(reqwest::header::USER_AGENT, GOOGLE_TRANSLATE_USER_AGENT)
-            .query(&[
-                ("client", "gtx"),
-                ("sl", "en"),
-                ("tl", "vi"),
-                ("dt", "t"),
-                ("q", text),
-            ])
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(error)
-                if (error.is_timeout() || error.is_connect()) && attempt + 1 < GEMINI_ATTEMPTS =>
-            {
-                tokio::time::sleep(gemini_retry_delay(attempt, None).unwrap()).await;
-                continue;
+        let endpoint = endpoints[attempt % endpoints.len()];
+        match send_google_translate_request(client, endpoint, text).await {
+            Ok(translated) => {
+                record_gemini_response(translated.len());
+                return Ok(translated);
             }
-            Err(error) => return Err(error).context("Google Translate request failed"),
-        };
-        let status = response.status();
-        let retryable_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
-        let delay = gemini_retry_delay(
-            attempt,
-            response.headers().get(reqwest::header::RETRY_AFTER),
-        );
-        let body = match response.text().await {
-            Ok(body) => body,
-            Err(error)
-                if (error.is_timeout() || error.is_body())
-                    && (status.is_success() || retryable_status)
-                    && attempt + 1 < GEMINI_ATTEMPTS
-                    && delay.is_some() =>
-            {
-                tokio::time::sleep(delay.unwrap()).await;
-                continue;
+            Err((true, error)) if attempt + 1 < GEMINI_ATTEMPTS => {
+                last_error = Some(error);
+                tokio::time::sleep(Duration::from_secs(2 * (attempt as u64 + 1))).await;
             }
-            Err(error) => return Err(error).context("Failed to read Google Translate response"),
-        };
-        if status.is_success() {
-            let parsed: serde_json::Value =
-                serde_json::from_str(&body).context("Invalid Google Translate JSON response")?;
-            let translated = parsed[0]
-                .as_array()
-                .context("Google Translate returned unexpected payload")?
-                .iter()
-                .filter_map(|chunk| chunk.get(0).and_then(serde_json::Value::as_str))
-                .collect::<String>();
-            if translated.trim().is_empty() {
-                bail!("Google Translate returned an empty translation");
-            }
-            record_gemini_response(translated.len());
-            return Ok(translated);
+            Err((_, error)) => return Err(error),
         }
-        if retryable_status
-            && attempt + 1 < GEMINI_ATTEMPTS
-            && let Some(delay) = delay
-        {
-            tokio::time::sleep(delay).await;
-            continue;
-        }
-        bail!("Google Translate failed with {status}");
     }
-    unreachable!("the final attempt returns its result")
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("Google Translate request failed")))
+}
+
+#[derive(Clone, Copy)]
+enum GoogleEndpoint {
+    ChromeExt,
+    Gtx,
+}
+
+async fn send_google_translate_request(
+    client: &reqwest::Client,
+    endpoint: GoogleEndpoint,
+    text: &str,
+) -> std::result::Result<String, (bool, anyhow::Error)> {
+    let request = match endpoint {
+        GoogleEndpoint::ChromeExt => client.get(GOOGLE_TRANSLATE_CHROME_ENDPOINT).query(&[
+            ("client", "dict-chrome-ex"),
+            ("sl", "en"),
+            ("tl", "vi"),
+            ("q", text),
+        ]),
+        GoogleEndpoint::Gtx => client.get(GOOGLE_TRANSLATE_GTX_ENDPOINT).query(&[
+            ("client", "gtx"),
+            ("sl", "en"),
+            ("tl", "vi"),
+            ("dt", "t"),
+            ("q", text),
+        ]),
+    };
+    let response = request
+        .header(reqwest::header::USER_AGENT, GOOGLE_TRANSLATE_USER_AGENT)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|error| {
+            let retryable = error.is_timeout() || error.is_connect();
+            (
+                retryable,
+                anyhow::Error::new(error).context("Google Translate request failed"),
+            )
+        })?;
+    let status = response.status();
+    let retryable_status = matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
+    let body = response.text().await.map_err(|error| {
+        (
+            error.is_timeout() || error.is_body(),
+            anyhow::Error::new(error).context("Failed to read Google Translate response"),
+        )
+    })?;
+    if !status.is_success() {
+        return Err((
+            retryable_status,
+            anyhow::anyhow!("Google Translate failed with {status}"),
+        ));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&body)
+        .context("Invalid Google Translate JSON response")
+        .map_err(|error| (false, error))?;
+    let translated = match endpoint {
+        GoogleEndpoint::ChromeExt => parsed
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|first| {
+                first.as_str().map(str::to_owned).or_else(|| {
+                    first.as_array().map(|chunks| {
+                        chunks
+                            .iter()
+                            .filter_map(|chunk| chunk.as_str())
+                            .collect::<String>()
+                    })
+                })
+            })
+            .ok_or_else(|| anyhow::anyhow!("Google Translate returned unexpected payload")),
+        GoogleEndpoint::Gtx => parsed[0]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Google Translate returned unexpected payload"))
+            .map(|chunks| {
+                chunks
+                    .iter()
+                    .filter_map(|chunk| chunk.get(0).and_then(serde_json::Value::as_str))
+                    .collect::<String>()
+            }),
+    }
+    .map_err(|error| (false, error))?;
+    if translated.trim().is_empty() {
+        return Err((
+            false,
+            anyhow::anyhow!("Google Translate returned an empty translation"),
+        ));
+    }
+    Ok(translated)
 }
 
 fn parse_riva_translation(segment: &SrtSegment, text: &str) -> Result<Vec<SrtSegment>> {
