@@ -60,6 +60,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Setup Python for Turbo worker tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -123,6 +128,8 @@ jobs:
           cargo test -p dubora-app --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p dubora-core --lib tts_vieneu_turbo::tests::embedded_python_ignores_user_packages -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p dubora-core --lib tts_vieneu_turbo::tests::persistent_worker_serves_two_jobs_and_expires_only_when_idle -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p dubora-core --lib tts_vieneu::integration_tests::generates_segment_and_reuses_cache -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

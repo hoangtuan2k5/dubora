@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -65,6 +66,70 @@ class TurboWorkerTest(unittest.TestCase):
     def test_invalid_audio_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "không hợp lệ"):
             self.run_worker([np.array([float("nan")]), np.array([0.1])])
+
+    def test_persistent_worker_loads_once_for_multiple_jobs(self):
+        calls = []
+        loads = []
+        class FakeTts:
+            def infer_batch(self, texts, **kwargs):
+                calls.append(texts)
+                return [np.array([0.5], dtype=np.float32) for _ in texts]
+        fake_torch = types.SimpleNamespace(
+            cuda=types.SimpleNamespace(is_available=lambda: True, OutOfMemoryError=MemoryError)
+        )
+        modules = {
+            "torch": fake_torch,
+            "soundfile": types.SimpleNamespace(write=lambda *args, **kwargs: None),
+            "huggingface_hub": types.SimpleNamespace(snapshot_download=lambda *a, **k: "/model"),
+            "vieneu": types.SimpleNamespace(Vieneu=lambda **kwargs: (loads.append(kwargs), FakeTts())[1]),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "job.json"
+            manifest.write_text(json.dumps({
+                "voice": "Hải Đăng", "batch_size": 8, "model_cache": directory,
+                "segments": [{"ordinal": 0, "text": "Xin chào"}],
+            }), encoding="utf-8")
+            request = json.dumps({"manifest": str(manifest), "output": directory})
+            stdout = io.StringIO()
+            stdin = io.StringIO(f"{request}\n{request}\n")
+            exit_called = threading.Event()
+            with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["worker", "--persistent", str(manifest)]), patch.object(sys, "stdin", stdin), patch.object(worker.os, "_exit", side_effect=lambda code: exit_called.set()), contextlib.redirect_stdout(stdout):
+                worker.main()
+                self.assertTrue(exit_called.wait(timeout=1))
+        self.assertEqual(calls, [["Xin chào"], ["Xin chào"]])
+        self.assertEqual(len(loads), 1)
+        self.assertEqual([json.loads(line) for line in stdout.getvalue().splitlines()], [
+            {"ready": True}, {"ordinal": 0}, {"done": True},
+            {"ordinal": 0}, {"done": True},
+        ])
+
+    def test_persistent_worker_exits_when_parent_closes_stdin(self):
+        script = """
+import runpy, sys, types
+sys.modules['torch'] = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: True))
+sys.modules['soundfile'] = types.SimpleNamespace()
+sys.modules['huggingface_hub'] = types.SimpleNamespace(snapshot_download=lambda *a, **k: '/model')
+sys.modules['vieneu'] = types.SimpleNamespace(Vieneu=lambda **kwargs: object())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "model.json"
+            manifest.write_text(json.dumps({"batch_size": 8, "model_cache": directory}), encoding="utf-8")
+            process = subprocess.Popen(
+                [sys.executable, "-c", script, str(worker_path), "--persistent", str(manifest)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                self.assertEqual(json.loads(process.stdout.readline()), {"ready": True})
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
 
     def test_worker_reports_the_underlying_exception(self):
         script = """

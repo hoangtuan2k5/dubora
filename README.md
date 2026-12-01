@@ -96,6 +96,10 @@ và đổi model. Với 9Router, chọn **OpenAI-compatible**, nhập Base URL (
 API key được lưu trong file cấu hình cục bộ của desktop; dùng HTTPS khi kết nối
 router qua mạng không tin cậy.
 
+Với Gemini và các model OpenAI-compatible thông thường, Dubora hướng dẫn AI
+giữ thuật ngữ kỹ thuật bằng tiếng Anh theo ngữ cảnh. Kết quả vẫn phụ thuộc vào
+model được chọn.
+
 CLI hỗ trợ biến môi trường hoặc file `<root>/.env`, ví dụ nội dung file:
 
 ```bash

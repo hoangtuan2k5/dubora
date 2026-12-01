@@ -16,6 +16,10 @@ on first use and require several GB of disk space and an internet connection.
 No system Python installation is required. Select one of 25 voices and a batch
 size from 8 to 64; the default is 8. If GPU memory is insufficient, reduce the
 batch size. Preview audio is bundled and does not require the GPU or download.
+Optionally keep Turbo loaded: Dubora prepares it after saving settings and on
+startup, reuses it across videos, and releases its RAM/VRAM after 5–60 minutes
+without a dubbing job. The downloaded files remain on disk. Disable the option
+to release it after the current job.
 
 Enable live playback in settings to watch the source video while its voice
 segments are generated. The player pauses to buffer when it reaches a segment

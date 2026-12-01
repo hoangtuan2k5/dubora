@@ -14,10 +14,17 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.maximize();
             }
+            commands::initialize_turbo_warm(app.handle());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                dubora_core::tts_vieneu_turbo::shutdown_keep_loaded();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
+            commands::get_turbo_warm_status,
             commands::save_config,
             commands::remove_deleted_from_playlists,
             commands::scan_videos,

@@ -18,6 +18,8 @@ export type AppConfig = {
   vieneuTurboVoice: string;
   vieneuTurboBatchSize: number;
   vieneuTurboFavorites: string[];
+  vieneuTurboKeepLoaded: boolean;
+  vieneuTurboIdleMinutes: number;
   livePlayback: boolean;
   geminiKeys: string;
   aiProvider: "gemini" | "openai-compatible" | "google-translate";
@@ -145,6 +147,7 @@ export type LibraryMutationResult = {
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
+  turboWarmStatus: () => invoke<{ status: string; message: string }>("get_turbo_warm_status"),
   saveConfig: (config: AppConfig, expectedConfig: AppConfig) => invoke<SaveConfigResult>("save_config", { config, expectedConfig }),
   scanVideos: (root: string) => invoke<VideoInfo[]>("scan_videos", { root }),
   importYoutube: (root: string, url: string, quality: string) =>

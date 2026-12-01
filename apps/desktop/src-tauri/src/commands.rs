@@ -75,6 +75,8 @@ pub struct AppConfig {
     pub vieneu_turbo_voice: String,
     pub vieneu_turbo_batch_size: usize,
     pub vieneu_turbo_favorites: Vec<String>,
+    pub vieneu_turbo_keep_loaded: bool,
+    pub vieneu_turbo_idle_minutes: u64,
     pub live_playback: bool,
     pub gemini_keys: String,
     pub ai_provider: String,
@@ -109,6 +111,8 @@ impl Default for AppConfig {
             vieneu_turbo_voice: "Hải Đăng".to_owned(),
             vieneu_turbo_batch_size: 8,
             vieneu_turbo_favorites: Vec::new(),
+            vieneu_turbo_keep_loaded: false,
+            vieneu_turbo_idle_minutes: 15,
             live_playback: false,
             gemini_keys: String::new(),
             ai_provider: "gemini".to_owned(),
@@ -352,6 +356,32 @@ pub fn get_config(app: AppHandle) -> Result<AppConfig, String> {
     read_config(&config_path(&app)?)
 }
 
+fn configure_turbo_warm(config: &AppConfig) -> Result<(), String> {
+    let root = (config.tts_provider == "vieneu-turbo"
+        && config.vieneu_turbo_keep_loaded
+        && !config.project_root.trim().is_empty())
+    .then(|| PathBuf::from(config.project_root.trim()));
+    dubora_core::tts_vieneu_turbo::configure_keep_loaded(
+        root,
+        config.vieneu_turbo_batch_size,
+        config.vieneu_turbo_idle_minutes,
+    )
+    .map_err(|error| format!("{error:#}"))
+}
+
+pub fn initialize_turbo_warm(app: &AppHandle) {
+    if let Ok(path) = config_path(app)
+        && let Ok(config) = read_config(&path)
+    {
+        let _ = configure_turbo_warm(&config);
+    }
+}
+
+#[tauri::command]
+pub fn get_turbo_warm_status() -> dubora_core::tts_vieneu_turbo::TurboWarmStatus {
+    dubora_core::tts_vieneu_turbo::turbo_warm_status()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveConfigResult {
@@ -389,6 +419,9 @@ pub fn save_config(
     }
     .validate()
     .map_err(|e| format!("{e:#}"))?;
+    if !(5..=60).contains(&config.vieneu_turbo_idle_minutes) {
+        return Err("Thời gian giữ model phải từ 5 đến 60 phút".into());
+    }
     if config
         .vieneu_turbo_favorites
         .iter()
@@ -399,6 +432,7 @@ pub fn save_config(
     let created_dirs = dubora_core::ensure_project_layout(Path::new(root))
         .map_err(|error| format!("{error:#}"))?;
     write_config_if_current(&config_path(&app)?, &expected_config, &config)?;
+    configure_turbo_warm(&config)?;
     Ok(SaveConfigResult { created_dirs })
 }
 
@@ -943,6 +977,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     if DUB_RUNNING.swap(true, Ordering::AcqRel) {
         return Err("Một tác vụ lồng tiếng khác đang chạy".to_owned());
     }
+    dubora_core::tts_vieneu_turbo::set_dub_active(true);
     DUB_CANCEL.store(false, Ordering::Release);
     LIVE_STOP_CURRENT.store(false, Ordering::Release);
     if let Ok(mut current) = LIVE_JOB.lock() {
@@ -966,6 +1001,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
             {
                 Ok(runtime) => runtime,
                 Err(error) => {
+                    dubora_core::tts_vieneu_turbo::set_dub_active(false);
                     DUB_RUNNING.store(false, Ordering::Release);
                     DUB_CANCEL.store(false, Ordering::Release);
                     let _ = app.emit(
@@ -991,6 +1027,9 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                 }
                 impl ProgressReporter for JobProgress {
                     fn event(&self, event: ProgressEvent) {
+                        if !matches!(event.stage, Stage::Done | Stage::Error | Stage::Skip) {
+                            dubora_core::tts_vieneu_turbo::set_dub_active(true);
+                        }
                         let _ = self.app.emit(
                             "dub-progress",
                             DubProgressEvent {
@@ -1122,6 +1161,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                         Ok(())
                     }
                     fn live_generation_done(&self) {
+                        dubora_core::tts_vieneu_turbo::set_dub_active(false);
                         if let Ok(mut current) = LIVE_JOB.lock()
                             && let Some(job) =
                                 current.as_mut().filter(|job| job.job_id == self.job_id)
@@ -1212,6 +1252,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                 {
                     job.error = Some(event.message.clone());
                 }
+                dubora_core::tts_vieneu_turbo::set_dub_active(false);
                 DUB_RUNNING.store(false, Ordering::Release);
                 DUB_CANCEL.store(false, Ordering::Release);
                 reporter.event(event);
@@ -1219,6 +1260,7 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
         });
 
     if let Err(error) = spawn_result {
+        dubora_core::tts_vieneu_turbo::set_dub_active(false);
         DUB_RUNNING.store(false, Ordering::Release);
         DUB_CANCEL.store(false, Ordering::Release);
         return Err(format!("Không khởi chạy được job dub: {error}"));
@@ -1666,6 +1708,8 @@ mod tests {
         let path = directory.join("config.json");
         assert_eq!(read_config(&path).unwrap(), AppConfig::default());
         assert_eq!(AppConfig::default().vieneu_turbo_batch_size, 8);
+        assert!(!AppConfig::default().vieneu_turbo_keep_loaded);
+        assert_eq!(AppConfig::default().vieneu_turbo_idle_minutes, 15);
 
         let config = AppConfig {
             project_root: "C:\\Videos".to_owned(),
@@ -1680,6 +1724,8 @@ mod tests {
             vieneu_turbo_voice: "Trúc Ly".to_owned(),
             vieneu_turbo_batch_size: 64,
             vieneu_turbo_favorites: vec!["Trúc Ly".to_owned()],
+            vieneu_turbo_keep_loaded: true,
+            vieneu_turbo_idle_minutes: 30,
             live_playback: true,
             gemini_keys: "key1,key2".to_owned(),
             ai_provider: "openai-compatible".to_owned(),
@@ -1697,6 +1743,8 @@ mod tests {
         let legacy_path = directory.join("legacy.json");
         fs::write(&legacy_path, legacy).unwrap();
         let loaded = read_config(&legacy_path).unwrap();
+        assert!(!loaded.vieneu_turbo_keep_loaded);
+        assert_eq!(loaded.vieneu_turbo_idle_minutes, 15);
         assert_eq!(loaded.azure_voice, AZURE_VOICE);
         assert!(loaded.azure_voice_style.is_empty());
         assert_eq!(loaded.ai_provider, "gemini");

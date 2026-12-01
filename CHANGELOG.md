@@ -11,6 +11,18 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.3.0] - 2026-12-01
+
+### Tính năng mới
+
+- Cho phép nạp sẵn VieNeu Turbo, dùng lại model giữa các video và giải phóng
+  bộ nhớ sau 5–60 phút không có tác vụ lồng tiếng.
+
+### Sửa lỗi
+
+- Hướng dẫn Gemini và các model OpenAI-compatible giữ thuật ngữ kỹ thuật bằng
+  tiếng Anh theo ngữ cảnh khi dịch phụ đề.
+
 ## [4.2.3] - 2026-12-01
 
 ### Sửa lỗi

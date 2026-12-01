@@ -74,6 +74,8 @@ const DEFAULT_CONFIG: AppConfig = {
   vieneuFavorites: [],
   vieneuTurboVoice: "Hải Đăng",
   vieneuTurboBatchSize: 8,
+  vieneuTurboKeepLoaded: false,
+  vieneuTurboIdleMinutes: 15,
   vieneuTurboFavorites: [],
   livePlayback: false,
   geminiKeys: "",
@@ -253,6 +255,7 @@ function VideoPlayer({
   onLiveEnded,
   liveSavePending = false,
   livePolish = false,
+  liveStatus = "",
 }: {
   video: VideoInfo | null;
   playback: VideoPlayback | null;
@@ -264,6 +267,7 @@ function VideoPlayer({
   onLiveEnded?: () => void;
   liveSavePending?: boolean;
   livePolish?: boolean;
+  liveStatus?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -486,7 +490,7 @@ function VideoPlayer({
         <div className="live-player-options">
           <label><input type="checkbox" disabled={liveSavePending || live.decisionMade} checked={live.saveVideo} onChange={(event) => onLiveSaveChange?.(event.target.checked)} /> Lưu video sau khi xem</label>
           <label>Âm lượng <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => setVolume(Number(event.target.value))} /></label>
-          <span role="status">{audioError || (buffering ? "Đang chờ tạo đoạn giọng tiếp theo…" : "Đang xem trực tiếp")}</span>
+          <span role="status">{audioError || (buffering ? liveStatus || "Đang chờ tạo đoạn giọng tiếp theo…" : "Đang xem trực tiếp")}</span>
           {livePolish && <span>Bản xem chưa áp dụng EQ hoặc chuẩn hóa âm lượng; video được lưu sẽ áp dụng các tùy chọn đã chọn.</span>}
         </div>
       )}
@@ -789,6 +793,7 @@ function App() {
   const [loadingPlayback, setLoadingPlayback] = useState(false);
   const [liveJobId, setLiveJobId] = useState<string | null>(null);
   const [live, setLive] = useState<LivePlayback | null>(null);
+  const [turboWarm, setTurboWarm] = useState<{ status: string; message: string }>({ status: "off", message: "" });
   const [liveEndedId, setLiveEndedId] = useState<string | null>(null);
   const [liveDialog, setLiveDialog] = useState<"close" | "save" | null>(null);
   const [liveSavePending, setLiveSavePending] = useState(false);
@@ -1077,6 +1082,17 @@ function App() {
     // Tauri listeners and initial config load once for the app lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (savedConfig.ttsProvider !== "vieneu-turbo" || !savedConfig.vieneuTurboKeepLoaded) return;
+    let active = true;
+    const poll = () => { void api.turboWarmStatus().then((status) => {
+      if (active) setTurboWarm((current) => current.status === status.status && current.message === status.message ? current : status);
+    }).catch(() => {}); };
+    poll();
+    const timer = window.setInterval(poll, 1_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [savedConfig.ttsProvider, savedConfig.vieneuTurboKeepLoaded]);
 
   useEffect(() => {
     if (!liveJobId) return;
@@ -1787,6 +1803,10 @@ function App() {
           </div>
         )}
 
+        {savedConfig.ttsProvider === "vieneu-turbo" && savedConfig.vieneuTurboKeepLoaded && turboWarm.message && (
+          <div className="notice" role="status"><span>{turboWarm.message}</span></div>
+        )}
+
         {view === "guide" ? (
           <section className="guide-page page-enter" aria-label="Hướng dẫn">
             <p className="page-lead">
@@ -2242,6 +2262,12 @@ function App() {
                   <button type="button" className="secondary-button vieneu-action" aria-pressed={config.vieneuTurboFavorites.includes(config.vieneuTurboVoice)} onClick={() => setConfig({ ...config, vieneuTurboFavorites: config.vieneuTurboFavorites.includes(config.vieneuTurboVoice) ? config.vieneuTurboFavorites.filter((v) => v !== config.vieneuTurboVoice) : [...config.vieneuTurboFavorites, config.vieneuTurboVoice] })}>{config.vieneuTurboFavorites.includes(config.vieneuTurboVoice) ? "★ Đã yêu thích" : "☆ Thêm vào yêu thích"}</button>
                   <label htmlFor="vieneu-turbo-batch">Số đoạn mỗi batch (8–64)</label>
                   <input className="vieneu-input" id="vieneu-turbo-batch" type="number" min="8" max="64" step="1" value={config.vieneuTurboBatchSize} onChange={(event) => setConfig({ ...config, vieneuTurboBatchSize: Number(event.target.value) })} />
+                  <label className="live-setting"><input type="checkbox" checked={config.vieneuTurboKeepLoaded} onChange={(event) => setConfig({ ...config, vieneuTurboKeepLoaded: event.target.checked })} /> Nạp sẵn và giữ model trong bộ nhớ</label>
+                  {config.vieneuTurboKeepLoaded && <>
+                    <label htmlFor="vieneu-turbo-idle">Giải phóng sau khi không dub (phút)</label>
+                    <input className="vieneu-input" id="vieneu-turbo-idle" type="number" min="5" max="60" step="1" value={config.vieneuTurboIdleMinutes} onChange={(event) => setConfig({ ...config, vieneuTurboIdleMinutes: Number(event.target.value) })} />
+                    <p>Model được nạp sau khi lưu thiết lập và khi mở Dubora. Model chiếm RAM và VRAM khi được giữ sẵn; file model trên ổ không bị xóa.</p>
+                  </>}
                   <button type="button" className="secondary-button vieneu-action" onClick={() => void previewVieneu()}>Nghe thử giọng</button>
                   {vieneuPreviewError && <p role="alert">{vieneuPreviewError}</p>}
                   <p>Lần đầu cần tải PyTorch CUDA và model, dung lượng nhiều GB. Batch lớn cần nhiều VRAM hơn.</p>
@@ -3033,6 +3059,7 @@ function App() {
             playback={playback}
             loading={loadingPlayback}
             live={live}
+            liveStatus={savedConfig.ttsProvider === "vieneu-turbo" ? (turboWarm.status === "loading" && savedConfig.vieneuTurboKeepLoaded ? turboWarm.message : progress?.stage === "tts" ? progress.message : "") : ""}
             duckOriginal={liveDuckOriginal}
             livePolish={livePolish}
             liveSavePending={liveSavePending}
