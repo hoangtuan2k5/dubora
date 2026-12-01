@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Mutex, OnceLock, mpsc},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, bail};
@@ -58,6 +58,7 @@ pub const VOICES: &[&str] = &[
     "Quốc Tuấn",
 ];
 const WORKER: &str = include_str!("vieneu_turbo_worker.py");
+const STARTUP_STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub struct TurboConfig {
@@ -339,6 +340,44 @@ impl Drop for ManagedChild {
     }
 }
 
+#[cfg(windows)]
+fn kill_worker_with_parent(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error()).context("Could not create VieNeu Turbo job");
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let configured = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    };
+    if configured == 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("Could not configure VieNeu Turbo job");
+    }
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("Could not attach VieNeu Turbo worker");
+    }
+    Ok(job)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct WarmSettings {
     root: PathBuf,
@@ -381,11 +420,98 @@ fn warm_worker() -> &'static Mutex<Option<WarmWorker>> {
 
 struct WarmWorker {
     child: ManagedChild,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
     stdin: ChildStdin,
     receiver: mpsc::Receiver<std::io::Result<String>>,
     directory: tempfile::TempDir,
+    repair_directory: tempfile::TempDir,
     root: PathBuf,
     batch_size: usize,
+}
+
+fn repair_directory(root: &Path) -> Result<tempfile::TempDir> {
+    let cache = root.join("work/.models/vieneu-turbo-hub");
+    fs::create_dir_all(&cache)?;
+    Ok(tempfile::Builder::new()
+        .prefix(".dubora-repair-")
+        .tempdir_in(cache)?)
+}
+
+fn incomplete_downloads(root: &Path, repair: &Path) -> Vec<(PathBuf, u64, Option<SystemTime>)> {
+    let cache = root.join("work/.models/vieneu-turbo-hub");
+    let mut files = Vec::new();
+    for location in [cache.as_path(), repair] {
+        for repo in [
+            "models--pnnbao-ump--VieNeu-TTS-v3-Turbo",
+            "models--OpenMOSS-Team--MOSS-Audio-Tokenizer-Nano",
+        ] {
+            if let Ok(entries) = fs::read_dir(location.join(repo).join("blobs")) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "incomplete")
+                        && let Ok(metadata) = File::open(&path).and_then(|file| file.metadata())
+                    {
+                        files.push((path, metadata.len(), metadata.modified().ok()));
+                    }
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn wait_for_worker_ready(
+    receiver: &mpsc::Receiver<std::io::Result<String>>,
+    root: &Path,
+    repair: &Path,
+    log: &Path,
+    video: &str,
+    progress: &dyn ProgressReporter,
+    stall_timeout: Duration,
+) -> Result<()> {
+    let mut last_activity = Instant::now();
+    let mut last_check = Instant::now();
+    let mut downloads = incomplete_downloads(root, repair);
+    loop {
+        if progress.is_cancelled() {
+            bail!("Dub job cancelled");
+        }
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            let current = incomplete_downloads(root, repair);
+            if current != downloads {
+                downloads = current;
+                last_activity = Instant::now();
+            }
+            last_check = Instant::now();
+        }
+        if last_activity.elapsed() >= stall_timeout {
+            bail!(
+                "VieNeu Turbo không tiến triển trong {} giây khi nạp model. {}",
+                stall_timeout.as_secs(),
+                log_tail(log)
+            );
+        }
+        match receiver.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                let event: serde_json::Value =
+                    serde_json::from_str(&line?).context("Invalid VieNeu Turbo worker response")?;
+                if let Some(message) = event.get("status").and_then(|status| status.as_str()) {
+                    progress.event(ProgressEvent::new(Stage::Tts, video, message));
+                    last_activity = Instant::now();
+                } else if event.get("ready").and_then(|value| value.as_bool()) == Some(true) {
+                    return Ok(());
+                } else {
+                    bail!("Invalid VieNeu Turbo startup response");
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("VieNeu Turbo failed: {}", log_tail(log));
+            }
+        }
+    }
 }
 
 impl WarmWorker {
@@ -393,9 +519,12 @@ impl WarmWorker {
         python: &Path,
         settings: &WarmSettings,
         worker: &str,
+        video: &str,
         progress: &dyn ProgressReporter,
+        stall_timeout: Duration,
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
+        let repair_directory = repair_directory(&settings.root)?;
         let script = directory.path().join("worker.py");
         let manifest = directory.path().join("model.json");
         let log = File::create(directory.path().join("worker.log"))?;
@@ -405,6 +534,7 @@ impl WarmWorker {
             serde_json::to_vec(&serde_json::json!({
                 "batch_size": settings.batch_size,
                 "model_cache": settings.root.join("work/.models/vieneu-turbo-hub"),
+                "repair_dir": repair_directory.path(),
             }))?,
         )?;
         let mut child = ManagedChild(
@@ -419,6 +549,8 @@ impl WarmWorker {
                 .spawn()
                 .context("Could not start VieNeu Turbo")?,
         );
+        #[cfg(windows)]
+        let job = kill_worker_with_parent(&child.0)?;
         let stdin = child.0.stdin.take().context("Missing VieNeu Turbo input")?;
         let stdout = child
             .0
@@ -433,41 +565,27 @@ impl WarmWorker {
                 }
             }
         });
-        let mut result = Self {
+        let result = Self {
             child,
+            #[cfg(windows)]
+            _job: job,
             stdin,
             receiver,
             directory,
+            repair_directory,
             root: settings.root.clone(),
             batch_size: settings.batch_size,
         };
-        let event = result.next_event(progress)?;
-        if event.get("ready").and_then(|v| v.as_bool()) != Some(true) {
-            bail!("Invalid VieNeu Turbo startup response");
-        }
+        wait_for_worker_ready(
+            &result.receiver,
+            &result.root,
+            result.repair_directory.path(),
+            &result.directory.path().join("worker.log"),
+            video,
+            progress,
+            stall_timeout,
+        )?;
         Ok(result)
-    }
-
-    fn next_event(&mut self, progress: &dyn ProgressReporter) -> Result<serde_json::Value> {
-        loop {
-            if progress.is_cancelled() {
-                bail!("Dub job cancelled");
-            }
-            match self.receiver.recv_timeout(Duration::from_millis(200)) {
-                Ok(line) => {
-                    return serde_json::from_str(&line?)
-                        .context("Invalid VieNeu Turbo worker response");
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = self.child.0.wait();
-                    bail!(
-                        "VieNeu Turbo failed: {}",
-                        log_tail(&self.directory.path().join("worker.log"))
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -512,6 +630,7 @@ fn prepare_warm_worker<'a>(
     pool: &'a mut Option<WarmWorker>,
     python: &Path,
     settings: &WarmSettings,
+    video: &str,
     progress: &dyn ProgressReporter,
 ) -> Result<&'a mut WarmWorker> {
     if progress.is_cancelled() {
@@ -533,7 +652,14 @@ fn prepare_warm_worker<'a>(
                 "Đang tải hoặc nạp model VieNeu Turbo vào GPU; lần đầu có thể mất nhiều phút."
                     .into();
         }
-        *pool = Some(WarmWorker::start(python, settings, WORKER, progress)?);
+        *pool = Some(WarmWorker::start(
+            python,
+            settings,
+            WORKER,
+            video,
+            progress,
+            STARTUP_STALL_TIMEOUT,
+        )?);
     }
     if let Ok(mut state) = warm_control().lock()
         && state.settings.as_ref() == Some(settings)
@@ -628,7 +754,7 @@ pub fn configure_keep_loaded(
                     "Đang tải hoặc nạp model VieNeu Turbo vào GPU; lần đầu có thể mất nhiều phút.",
                 ));
                 let mut pool = lock_warm_worker(&progress)?;
-                prepare_warm_worker(&mut pool, &python, &settings, &progress)?;
+                prepare_warm_worker(&mut pool, &python, &settings, "", &progress)?;
                 Ok(())
             })();
             if let Err(error) = result
@@ -657,7 +783,7 @@ pub fn shutdown_keep_loaded() {
         state.settings = None;
         state.busy = false;
     }
-    if let Ok(mut pool) = warm_worker().try_lock() {
+    if let Ok(mut pool) = warm_worker().lock() {
         *pool = None;
     }
 }
@@ -732,6 +858,7 @@ fn run_worker(
         .prefix("turbo-job-")
         .tempdir_in(output)?;
     let base = staging.path();
+    let repair_directory = repair_directory(root)?;
     let manifest = base.join("job.json");
     let script = base.join("worker.py");
     let log_path = base.join("worker.log");
@@ -746,6 +873,7 @@ fn run_worker(
             "voice": config.voice,
             "batch_size": config.batch_size,
             "model_cache": root.join("work").join(".models").join("vieneu-turbo-hub"),
+            "repair_dir": repair_directory.path(),
             "segments": segments,
         }))?,
     )?;
@@ -758,7 +886,7 @@ fn run_worker(
     if let Some(settings) = settings {
         let mut pool = lock_warm_worker(progress)?;
         let result = (|| -> Result<()> {
-            let warm = prepare_warm_worker(&mut pool, python, &settings, progress)?;
+            let warm = prepare_warm_worker(&mut pool, python, &settings, video, progress)?;
             serde_json::to_writer(
                 &mut warm.stdin,
                 &serde_json::json!({
@@ -808,44 +936,63 @@ fn run_worker(
         return result;
     }
 
-    fs::write(&script, worker)?;
-    let log = File::create(&log_path)?;
-    let mut child = ManagedChild(
-        python_command(python)
-            .args(["-X", "utf8", "-u"])
-            .arg(&script)
-            .arg(&manifest)
-            .arg(base)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(log))
-            .spawn()
-            .context("Could not start VieNeu Turbo")?,
-    );
-    let stdout = child
-        .0
-        .stdout
-        .take()
-        .context("Missing VieNeu Turbo output")?;
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            if sender.send(line).is_err() {
-                break;
+    let mut inactive_pool = lock_warm_worker(progress)?;
+    *inactive_pool = None;
+    let result = (|| -> Result<()> {
+        fs::write(&script, worker)?;
+        let log = File::create(&log_path)?;
+        let mut child = ManagedChild(
+            python_command(python)
+                .args(["-X", "utf8", "-u"])
+                .arg(&script)
+                .arg(&manifest)
+                .arg(base)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::from(log))
+                .spawn()
+                .context("Could not start VieNeu Turbo")?,
+        );
+        #[cfg(windows)]
+        let _job = kill_worker_with_parent(&child.0)?;
+        let stdout = child
+            .0
+            .stdout
+            .take()
+            .context("Missing VieNeu Turbo output")?;
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if sender.send(line).is_err() {
+                    break;
+                }
             }
+        });
+        wait_for_worker_ready(
+            &receiver,
+            root,
+            repair_directory.path(),
+            &log_path,
+            video,
+            progress,
+            STARTUP_STALL_TIMEOUT,
+        )?;
+        let count = consume_segments(
+            config, ffmpeg, output, video, progress, missing, base, &receiver, false,
+        )?;
+        let status = child.0.wait()?;
+        if !status.success() {
+            bail!("VieNeu Turbo failed: {}", log_tail(&log_path));
         }
-    });
-    let count = consume_segments(
-        config, ffmpeg, output, video, progress, missing, base, &receiver, false,
-    )?;
-    let status = child.0.wait()?;
-    if !status.success() {
-        bail!("VieNeu Turbo failed: {}", log_tail(&log_path));
-    }
-    if count != missing.len() {
-        bail!("VieNeu Turbo did not generate every subtitle segment");
-    }
-    Ok(())
+        if count != missing.len() {
+            bail!("VieNeu Turbo did not generate every subtitle segment");
+        }
+        Ok(())
+    })();
+    drop(repair_directory);
+    drop(staging);
+    drop(inactive_pool);
+    result
 }
 
 fn consume_segments(
@@ -867,11 +1014,17 @@ fn consume_segments(
         match receiver.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
                 let line = line?;
-                if persistent && serde_json::from_str::<serde_json::Value>(&line)?["done"] == true {
+                let event: serde_json::Value =
+                    serde_json::from_str(&line).context("Invalid VieNeu Turbo worker response")?;
+                if let Some(message) = event.get("status").and_then(|status| status.as_str()) {
+                    progress.event(ProgressEvent::new(Stage::Tts, video, message));
+                    continue;
+                }
+                if persistent && event["done"] == true {
                     break;
                 }
-                let ready: ReadySegment =
-                    serde_json::from_str(&line).context("Invalid VieNeu Turbo worker response")?;
+                let ready: ReadySegment = serde_json::from_value(event)
+                    .context("Invalid VieNeu Turbo worker response")?;
                 let segment = missing
                     .get(ready.ordinal)
                     .context("Unexpected VieNeu Turbo segment")?;
@@ -969,6 +1122,34 @@ pub async fn generate_all_tts(
 mod tests {
     use super::*;
     use crate::progress::NoopProgress;
+
+    fn pool_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_job_terminates_worker() -> Result<()> {
+        let mut child = ManagedChild(
+            python_command(Path::new("python"))
+                .args(["-c", "import time; time.sleep(30)"])
+                .spawn()?,
+        );
+        let job = kill_worker_with_parent(&child.0)?;
+        drop(job);
+        let start = Instant::now();
+        loop {
+            if child.0.try_wait()?.is_some() {
+                break;
+            }
+            if start.elapsed() >= Duration::from_secs(5) {
+                bail!("Worker did not exit after its job handle closed");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
 
     #[test]
     fn python_ignores_user_packages_and_pythonpath() -> Result<()> {
@@ -1083,7 +1264,298 @@ mod tests {
     }
 
     #[test]
+    fn stalled_preload_stops_and_reports_worker_log() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let settings = WarmSettings {
+            root: directory.path().to_path_buf(),
+            batch_size: 8,
+            idle_minutes: 15,
+        };
+        let worker = r#"
+import json, pathlib, sys, time
+config = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))
+(pathlib.Path(config['repair_dir']) / 'partial').write_bytes(b'incomplete')
+print('model load stuck', file=sys.stderr, flush=True)
+time.sleep(30)
+"#;
+        let start = Instant::now();
+        let error = match WarmWorker::start(
+            Path::new(python),
+            &settings,
+            worker,
+            "test",
+            &NoopProgress,
+            Duration::from_secs(1),
+        ) {
+            Ok(_) => panic!("stalled worker unexpectedly became ready"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("không tiến triển"));
+        assert!(error.to_string().contains("model load stuck"));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let cache = directory.path().join("work/.models/vieneu-turbo-hub");
+        assert_eq!(fs::read_dir(cache)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn closed_worker_output_cannot_block_preload() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let settings = WarmSettings {
+            root: directory.path().to_path_buf(),
+            batch_size: 8,
+            idle_minutes: 15,
+        };
+        let worker = "import os, sys, time\nos.close(sys.stdout.fileno())\ntime.sleep(30)";
+        let start = Instant::now();
+        assert!(
+            WarmWorker::start(
+                Path::new(python),
+                &settings,
+                worker,
+                "test",
+                &NoopProgress,
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+        assert!(start.elapsed() < Duration::from_secs(10));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_startup_removes_only_its_repair_directory() -> Result<()> {
+        let _test_guard = pool_test_lock();
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct CancelOnDownload(AtomicBool);
+        impl ProgressReporter for CancelOnDownload {
+            fn event(&self, event: ProgressEvent) {
+                if event.message == "Downloading test file" {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            fn is_cancelled(&self) -> bool {
+                self.0.load(Ordering::Acquire)
+            }
+        }
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let output = root.join("tts");
+        fs::create_dir_all(&output)?;
+        let cache = root.join("work/.models/vieneu-turbo-hub");
+        let untouched = cache.join(".dubora-repair-untouched");
+        fs::create_dir_all(&untouched)?;
+        fs::write(untouched.join("keep"), b"user data")?;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let worker = r#"
+import json, pathlib, sys, time
+job = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+(pathlib.Path(job['repair_dir']) / 'partial').write_bytes(b'incomplete')
+print(json.dumps({'status': 'Downloading test file'}), flush=True)
+time.sleep(30)
+"#;
+        let config = TurboConfig {
+            voice: "Hải Đăng".into(),
+            batch_size: 8,
+        };
+        let segments = [SrtSegment {
+            index: 1,
+            start: "".into(),
+            end: "".into(),
+            text: "test".into(),
+        }];
+        let error = run_worker(
+            &config,
+            root,
+            &FfmpegPaths::resolve(None),
+            &output,
+            "test",
+            &CancelOnDownload(AtomicBool::new(false)),
+            &segments,
+            Path::new(python),
+            worker,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        assert_eq!(fs::read(untouched.join("keep"))?, b"user data");
+        assert_eq!(fs::read_dir(&cache)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn growing_download_keeps_preload_alive() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let settings = WarmSettings {
+            root: directory.path().to_path_buf(),
+            batch_size: 8,
+            idle_minutes: 15,
+        };
+        let worker = r#"
+import json, pathlib, sys, time
+config = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))
+paths = [pathlib.Path(config[key]) / 'models--pnnbao-ump--VieNeu-TTS-v3-Turbo' / 'blobs' / 'test.incomplete'
+         for key in ('model_cache', 'repair_dir')]
+print(json.dumps({'status': 'Downloading model'}), flush=True)
+for path in paths:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('wb', buffering=0) as download:
+        for i in range(3):
+            download.write(b'x')
+            time.sleep(0.6)
+print(json.dumps({'ready': True}), flush=True)
+sys.stdin.readline()
+"#;
+        let start = Instant::now();
+        let _warm = WarmWorker::start(
+            Path::new(python),
+            &settings,
+            worker,
+            "test",
+            &NoopProgress,
+            Duration::from_secs(2),
+        )?;
+        assert!(start.elapsed() >= Duration::from_secs(3));
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_waits_for_preload_cancellation_and_cleanup() -> Result<()> {
+        let _test_guard = pool_test_lock();
+        let directory = tempfile::tempdir()?;
+        let settings = WarmSettings {
+            root: directory.path().to_path_buf(),
+            batch_size: 8,
+            idle_minutes: 15,
+        };
+        warm_control().lock().unwrap().settings = Some(settings.clone());
+        let (sender, receiver) = mpsc::channel();
+        struct SignalProgress(mpsc::Sender<()>);
+        impl ProgressReporter for SignalProgress {
+            fn event(&self, event: ProgressEvent) {
+                if event.message == "Repair started" {
+                    let _ = self.0.send(());
+                }
+            }
+            fn is_cancelled(&self) -> bool {
+                warm_control().lock().unwrap().settings.is_none()
+            }
+        }
+        let worker = r#"
+import json, pathlib, sys, time
+config = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))
+(pathlib.Path(config['repair_dir']) / 'partial').write_bytes(b'incomplete')
+print(json.dumps({'status': 'Repair started'}), flush=True)
+time.sleep(30)
+"#;
+        let task_settings = settings.clone();
+        let task = std::thread::spawn(move || {
+            let _pool = warm_worker().lock().unwrap();
+            let python = if cfg!(windows) { "python" } else { "python3" };
+            WarmWorker::start(
+                Path::new(python),
+                &task_settings,
+                worker,
+                "test",
+                &SignalProgress(sender),
+                Duration::from_secs(30),
+            )
+            .is_err()
+        });
+        let started = receiver.recv_timeout(Duration::from_secs(10));
+        shutdown_keep_loaded();
+        assert!(task.join().unwrap());
+        assert!(started.is_ok(), "worker did not begin repairing");
+        assert_eq!(
+            fs::read_dir(directory.path().join("work/.models/vieneu-turbo-hub"))?.count(),
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_waits_for_one_shot_cancellation_and_cleanup() -> Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let _test_guard = pool_test_lock();
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().to_path_buf();
+        let output = root.join("tts");
+        fs::create_dir_all(&output)?;
+        let (sender, receiver) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        struct SignalProgress {
+            sender: mpsc::Sender<()>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl ProgressReporter for SignalProgress {
+            fn event(&self, event: ProgressEvent) {
+                if event.message == "Repair started" {
+                    let _ = self.sender.send(());
+                }
+            }
+            fn is_cancelled(&self) -> bool {
+                self.cancelled.load(Ordering::Acquire)
+            }
+        }
+        let worker = r#"
+import json, pathlib, sys, time
+config = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+(pathlib.Path(config['repair_dir']) / 'partial').write_bytes(b'incomplete')
+print(json.dumps({'status': 'Repair started'}), flush=True)
+time.sleep(30)
+"#;
+        let task_root = root.clone();
+        let task_output = output.clone();
+        let task_cancelled = cancelled.clone();
+        let task = std::thread::spawn(move || {
+            let python = if cfg!(windows) { "python" } else { "python3" };
+            let config = TurboConfig {
+                voice: "Hải Đăng".into(),
+                batch_size: 8,
+            };
+            let segments = [SrtSegment {
+                index: 1,
+                start: "".into(),
+                end: "".into(),
+                text: "test".into(),
+            }];
+            run_worker(
+                &config,
+                &task_root,
+                &FfmpegPaths::resolve(None),
+                &task_output,
+                "test",
+                &SignalProgress {
+                    sender,
+                    cancelled: task_cancelled,
+                },
+                &segments,
+                Path::new(python),
+                worker,
+            )
+            .is_err()
+        });
+        let started = receiver.recv_timeout(Duration::from_secs(10));
+        cancelled.store(true, Ordering::Release);
+        shutdown_keep_loaded();
+        assert!(task.join().unwrap());
+        assert!(started.is_ok(), "worker did not begin repairing");
+        assert_eq!(
+            fs::read_dir(root.join("work/.models/vieneu-turbo-hub"))?.count(),
+            0
+        );
+        assert_eq!(fs::read_dir(output)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn persistent_worker_serves_two_jobs_and_expires_only_when_idle() -> Result<()> {
+        let _test_guard = pool_test_lock();
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -1128,7 +1600,14 @@ for line in sys.stdin:
         print(json.dumps({'ordinal': segment['ordinal']}), flush=True)
     print(json.dumps({'done': True}), flush=True)
 "#;
-        let warm = WarmWorker::start(python, &settings, worker, &NoopProgress)?;
+        let warm = WarmWorker::start(
+            python,
+            &settings,
+            worker,
+            "test",
+            &NoopProgress,
+            STARTUP_STALL_TIMEOUT,
+        )?;
         *warm_worker().lock().unwrap() = Some(warm);
         {
             let mut state = warm_control().lock().unwrap();
@@ -1192,8 +1671,14 @@ for line in sys.stdin:
                 self.0.load(Ordering::Acquire)
             }
         }
-        *warm_worker().lock().unwrap() =
-            Some(WarmWorker::start(python, &settings, worker, &NoopProgress)?);
+        *warm_worker().lock().unwrap() = Some(WarmWorker::start(
+            python,
+            &settings,
+            worker,
+            "test",
+            &NoopProgress,
+            STARTUP_STALL_TIMEOUT,
+        )?);
         warm_control().lock().unwrap().busy = true;
         let segments = vec![
             SrtSegment {
@@ -1307,6 +1792,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn worker_creates_audio_and_preserves_existing_audio_on_failure() -> Result<()> {
+        let _test_guard = pool_test_lock();
         let directory = tempfile::Builder::new().prefix("[Turbo] thử ").tempdir()?;
         let root = directory.path();
         let output = root.join("tts");
@@ -1333,6 +1819,7 @@ for line in sys.stdin:
         let worker = r#"
 import json, pathlib, sys, wave
 job = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(json.dumps({"ready": True}), flush=True)
 for segment in job["segments"]:
     with wave.open(str(pathlib.Path(sys.argv[2]) / (str(segment["ordinal"]) + ".wav")), "wb") as audio:
         audio.setnchannels(1)
@@ -1383,6 +1870,7 @@ for segment in job["segments"]:
     #[cfg(unix)]
     #[test]
     fn cancellation_keeps_completed_audio_and_does_not_replace_remaining_audio() -> Result<()> {
+        let _test_guard = pool_test_lock();
         use std::sync::atomic::{AtomicBool, Ordering};
 
         struct CancelAfterFirst(AtomicBool);
@@ -1420,6 +1908,7 @@ for segment in job["segments"]:
         ];
         let worker = r#"
 import json, pathlib, sys, time, wave
+print(json.dumps({"ready": True}), flush=True)
 with wave.open(str(pathlib.Path(sys.argv[2]) / "0.wav"), "wb") as audio:
     audio.setnchannels(1)
     audio.setsampwidth(2)

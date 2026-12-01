@@ -11,6 +11,13 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.3.1] - 2026-12-01
+
+### Fixes
+
+- Reuse cached VieNeu Turbo model files, recover incomplete downloads, and report
+  stalled model startup.
+
 ## [4.3.0] - 2026-12-01
 
 ### Tính năng mới

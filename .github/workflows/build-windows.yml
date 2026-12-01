@@ -37,6 +37,12 @@ jobs:
     name: Windows ${{ matrix.arch }}
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      VIENEU_DOWNLOAD_SMOKE: "1"
+      VIENEU_G2P: ${{ github.workspace }}/apps/desktop/src-tauri/resources/sea-g2p/sea_g2p_rs.dll
+      ORT_DYLIB_PATH: ${{ github.workspace }}/apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll
+      DUBORA_FFMPEG: ${{ github.workspace }}/apps/desktop/src-tauri/resources/ffmpeg/ffmpeg.exe
+      DUBORA_FFPROBE: ${{ github.workspace }}/apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe
     strategy:
       fail-fast: false
       matrix:
@@ -117,20 +123,37 @@ jobs:
             } finally { $stream.Dispose() }
           }
 
-      - name: Test desktop configuration and VieNeu pipeline
+      - name: Install Turbo Python test dependencies
         shell: pwsh
         run: |
-          $env:VIENEU_DOWNLOAD_SMOKE = "1"
-          $env:VIENEU_G2P = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/sea-g2p/sea_g2p_rs.dll"
-          $env:ORT_DYLIB_PATH = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/onnxruntime/onnxruntime.dll"
-          $env:DUBORA_FFMPEG = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/ffmpeg/ffmpeg.exe"
-          $env:DUBORA_FFPROBE = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe"
+          python -m pip install numpy requests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test Turbo Python worker
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          python -u crates/dubora-core/tests/test_vieneu_turbo_worker.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test desktop configuration
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
           cargo test -p dubora-app --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p dubora-core --lib tts_vieneu_turbo::tests::embedded_python_ignores_user_packages -- --nocapture
+
+      - name: Test Turbo Rust workers
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          cargo test -p dubora-core --lib tts_vieneu_turbo::tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p dubora-core --lib tts_vieneu_turbo::tests::persistent_worker_serves_two_jobs_and_expires_only_when_idle -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test VieNeu pipeline
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
           cargo test -p dubora-core --lib tts_vieneu::integration_tests::generates_segment_and_reuses_cache -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

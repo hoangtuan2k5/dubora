@@ -19,6 +19,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = commands::cancel_dub();
                 dubora_core::tts_vieneu_turbo::shutdown_keep_loaded();
             }
         })
