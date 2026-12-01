@@ -11,6 +11,14 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.2.2] - 2026-12-01
+
+### Sửa lỗi
+
+- Cài thẳng runtime VieNeu Turbo vào thư mục đích và đánh dấu bằng `.ready`
+  thay vì đổi tên thư mục tạm, tránh lỗi `Access is denied (os error 5)` trên
+  Windows khi phần mềm bảo mật giữ khóa file.
+
 ## [4.2.1] - 2026-12-01
 
 ### Sửa lỗi

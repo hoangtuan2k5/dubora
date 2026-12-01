@@ -213,16 +213,15 @@ async fn install_runtime(
         return Ok(python);
     }
     if runtime.exists() {
-        bail!(
-            "VieNeu Turbo runtime is incomplete at {}. Please move it aside before retrying.",
-            runtime.display()
-        );
+        fs::remove_dir_all(&runtime).with_context(|| {
+            format!(
+                "VieNeu Turbo runtime is incomplete at {}. Please move it aside before retrying.",
+                runtime.display()
+            )
+        })?;
     }
-    fs::create_dir_all(&models)?;
-    let staging = tempfile::Builder::new()
-        .prefix("turbo-setup-")
-        .tempdir_in(&models)?;
-    let base = staging.path();
+    fs::create_dir_all(&runtime)?;
+    let base = runtime.as_path();
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(3600))
@@ -244,6 +243,7 @@ async fn install_runtime(
     )
     .await?;
     zip::ZipArchive::new(File::open(&python_zip)?)?.extract(base)?;
+    let _ = fs::remove_file(&python_zip);
     let site = base.join("Lib").join("site-packages");
     fs::create_dir_all(&site)?;
     fs::write(
@@ -261,6 +261,7 @@ async fn install_runtime(
         progress,
     ).await?;
     zip::ZipArchive::new(File::open(&pip_whl)?)?.extract(&site)?;
+    let _ = fs::remove_file(&pip_whl);
     let exe = base.join("python.exe");
     let log = base.join("install.log");
     let message = "Đang tải PyTorch CUDA cho VieNeu Turbo; lần đầu có thể mất nhiều phút.";
@@ -314,46 +315,7 @@ async fn install_runtime(
     ]);
     install_command(&mut sdk, &log, message, video, progress)?;
     fs::write(base.join(".ready"), RUNTIME_VERSION)?;
-    finalize_runtime(base, &runtime, video, progress)
-}
-
-#[cfg(any(windows, test))]
-fn finalize_runtime(
-    base: &Path,
-    runtime: &Path,
-    video: &str,
-    progress: &dyn ProgressReporter,
-) -> Result<PathBuf> {
-    let mut attempts = 0;
-    loop {
-        match fs::rename(base, runtime) {
-            Ok(()) => return Ok(runtime.join("python.exe")),
-            Err(_)
-                if fs::read_to_string(runtime.join(".ready"))
-                    .is_ok_and(|value| value == RUNTIME_VERSION)
-                    && runtime.join("python.exe").is_file() =>
-            {
-                return Ok(runtime.join("python.exe"));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempts < 15 => {
-                attempts += 1;
-                if attempts == 1 {
-                    progress.event(ProgressEvent::new(
-                        Stage::Tts,
-                        video,
-                        "Đang chờ hoàn tất cài đặt VieNeu Turbo...",
-                    ));
-                }
-                for _ in 0..10 {
-                    if progress.is_cancelled() {
-                        bail!("Dub job cancelled");
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
-            Err(error) => return Err(error).context("Could not install VieNeu Turbo runtime"),
-        }
-    }
+    Ok(python)
 }
 
 #[cfg(windows)]
@@ -805,21 +767,6 @@ time.sleep(30)
             &key(&config, "Một")
         ));
         assert_eq!(fs::read(output.join("seg_2.mp3"))?, b"previous audio");
-        Ok(())
-    }
-
-    #[test]
-    fn finalize_runtime_succeeds_after_ready_marker() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let base = directory.path().join("staging");
-        let runtime = directory.path().join("runtime");
-        fs::create_dir_all(&base)?;
-        fs::write(base.join(".ready"), RUNTIME_VERSION)?;
-        fs::write(base.join("python.exe"), b"")?;
-
-        let python = finalize_runtime(&base, &runtime, "test", &NoopProgress)?;
-        assert_eq!(python, runtime.join("python.exe"));
-        assert!(python.is_file());
         Ok(())
     }
 }
