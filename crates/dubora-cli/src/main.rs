@@ -226,6 +226,7 @@ async fn main() -> Result<()> {
     }
     let config = DubConfig {
         vieneu: None,
+        vieneu_turbo: None,
         root,
         provider,
         azure: Some(azure),

@@ -36,7 +36,10 @@ are available from the yt-dlp project. The installer includes the pinned
 - ONNX Runtime: <https://github.com/microsoft/onnxruntime>
 - SEA-G2P: <https://github.com/pnnbao97/sea-g2p>
 - VieNeu-TTS: <https://github.com/pnnbao97/VieNeu-TTS>
+- PyTorch: <https://github.com/pytorch/pytorch>
+- MOSS Audio Tokenizer: <https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano>
 - Hound WAV library: <https://github.com/ruuda/hound>
+- zip: <https://github.com/zip-rs/zip2>
 
 VieNeu-TTS v3 Nano model and preset voices are downloaded at pinned revisions.
 The VieNeu Nano inference and audio edge-trimming implementation follows
@@ -44,6 +47,12 @@ VieNeu-TTS (Apache-2.0); its license is included in `third_party/vieneu/LICENSE`
 SEA-G2P is Apache-2.0 licensed; its license is included in
 `third_party/sea-g2p/LICENSE` and its Windows library is bundled with the app.
 Hound is Apache-2.0 licensed; its license is included in `third_party/hound/LICENSE`.
+The zip library is MIT licensed; its license is included in `third_party/zip/LICENSE`.
+
+VieNeu Turbo downloads Python, PyTorch 2.8 CUDA wheels, VieNeu-TTS 3.8.5 and
+their dependencies from their upstream package repositories on first use. It
+also downloads pinned VieNeu Turbo and MOSS Audio Tokenizer model revisions.
+License files supplied by those packages remain in the private runtime.
 
 Microsoft ONNX Runtime is MIT licensed and its license is included beside the
 runtime in Windows builds.

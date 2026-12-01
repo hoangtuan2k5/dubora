@@ -10,8 +10,8 @@ Tạo video lồng tiếng Việt từ video và phụ đề SRT tương ứng.
 
 1. Mở link trên và tìm mục **Assets**.
 2. Với Windows 64-bit, tải `Dubora-x64-installer-…-setup.exe` rồi chạy để cài đặt.
-3. Mở Dubora, chọn thư mục dự án và chọn Azure Speech hoặc VieNeu Nano trong **Thiết lập**.
-   Azure cần Speech key; VieNeu Nano chạy trên máy, không cần key. Cấu hình provider AI
+3. Mở Dubora, chọn thư mục dự án và chọn Azure Speech, VieNeu Nano hoặc VieNeu Turbo trong **Thiết lập**.
+   Azure cần Speech key; VieNeu chạy trên máy, không cần key. Turbo cần GPU NVIDIA. Cấu hình provider AI
    nếu dùng dịch phụ đề hoặc Natural Voice.
 
 Installer đã kèm FFmpeg, yt-dlp và ONNX Runtime; không cần cài Rust, Python hay Node.js để dùng.
@@ -33,13 +33,16 @@ Quy trình xử lý:
 2. Tìm file `.srt` tương ứng trong `assets/srt/`.
 3. Làm sạch phụ đề cuộn và nội dung trùng lặp.
 4. Mặc định coi phụ đề đã làm sạch là tiếng Việt.
-5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest (mặc định), hoặc VieNeu Nano trên desktop.
+5. Sinh giọng lồng tiếng bằng Azure Florian Dragon HD Latest (mặc định), VieNeu Nano hoặc VieNeu Turbo trên desktop.
 6. Tạo MP4 với hình ảnh gốc và âm thanh tiếng Việt.
 7. Ghi phụ đề tiếng Việt cạnh MP4, cùng tên gốc để trình phát tự nhận diện.
    Natural Voice gộp câu hoàn chỉnh và đặt thời gian theo lời nói đã render;
    pipeline cũ sao chép phụ đề tiếng Việt đã làm sạch.
 
 VieNeu Nano tải model khi dùng lần đầu; người dùng có thể chọn giọng, lưu yêu thích, chọn 8–32 bước và nghe thử trong Thiết lập. Xem [hướng dẫn giọng và xem trực tiếp](docs/vieneu-live.md).
+
+VieNeu Turbo dùng Python/PyTorch CUDA trong môi trường riêng được tải lần đầu
+(nhiều GB); người dùng chọn giọng và batch 8–64 trong Thiết lập, mặc định là 8.
 
 Bản Rust dùng chung một pipeline cho:
 

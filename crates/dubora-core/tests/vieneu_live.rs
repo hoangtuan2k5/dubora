@@ -183,6 +183,7 @@ async fn live_waits_for_save_choice_and_preserves_previous_output() -> Result<()
         provider: Provider::Vieneu,
         azure: None,
         vieneu: Some(support::config()?),
+        vieneu_turbo: None,
         gemini: None,
         ffmpeg: FfmpegPaths::resolve(None),
     };

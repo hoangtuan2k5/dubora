@@ -62,6 +62,7 @@
       "../../../third_party/sea-g2p/LICENSE": "third_party/sea-g2p/LICENSE",
       "../../../third_party/vieneu/LICENSE": "third_party/vieneu/LICENSE",
       "../../../third_party/hound/LICENSE": "third_party/hound/LICENSE",
+      "../../../third_party/zip/LICENSE": "third_party/zip/LICENSE",
       "../../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "../../../LICENSE": "LICENSE"
     },

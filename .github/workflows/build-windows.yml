@@ -23,6 +23,7 @@ on:
       - "third_party/sea-g2p/**"
       - "third_party/vieneu/**"
       - "third_party/hound/**"
+      - "third_party/zip/**"
       - "scripts/verify-release-tag.sh"
       - "docs/releases/**"
       - "THIRD_PARTY_NOTICES.md"
@@ -244,7 +245,6 @@ jobs:
           - yt-dlp: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
           - Thông tin phiên bản và giấy phép: THIRD_PARTY_NOTICES.md trong các tệp phát hành.
 
-          Các liên kết trên dẫn đến kho mã nguồn gốc; chưa xác minh đầy đủ mã nguồn tương ứng cho mọi thư viện và công cụ tạo bản đóng gói.
           EOF
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"

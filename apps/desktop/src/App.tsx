@@ -59,6 +59,7 @@ import {
 } from "./tauri";
 import duboraLogoDark from "./assets/dubora-logo-dark.svg";
 import duboraLogoLight from "./assets/dubora-logo-light.svg";
+import VIENEU_TURBO_VOICES from "./assets/vieneu-turbo-previews/voices.json";
 import { liveAudioAt } from "./livePlayback";
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -71,6 +72,9 @@ const DEFAULT_CONFIG: AppConfig = {
   vieneuVoice: "Hữu Quân",
   vieneuSteps: 16,
   vieneuFavorites: [],
+  vieneuTurboVoice: "Hải Đăng",
+  vieneuTurboBatchSize: 8,
+  vieneuTurboFavorites: [],
   livePlayback: false,
   geminiKeys: "",
   aiProvider: "gemini",
@@ -84,6 +88,10 @@ const DEFAULT_CONFIG: AppConfig = {
 const POPULAR_LOCALES = ["vi-VN", "en-US", "de-DE", "zh-CN", "ja-JP", "ko-KR", "fr-FR", "en-GB"] as const;
 const VIENEU_RECOMMENDED = ["Hữu Quân", "Minh Quân", "Mỹ Duyên", "Xuân Tiên", "Trúc Ly"];
 const VIENEU_OTHER = ["Adam", "Ái Hân", "Đức Trí", "Mai Anh", "Anh Khôi", "Mạnh Dũng"];
+const VIENEU_PREVIEWS = import.meta.glob<string>("./assets/vieneu-nano-previews/*.mp3", { eager: true, query: "?url", import: "default" });
+const TURBO_RECOMMENDED = ["Hải Đăng", "Mỹ Duyên", "Trúc Ly"];
+const TURBO_OTHER = VIENEU_TURBO_VOICES.filter((voice) => !TURBO_RECOMMENDED.includes(voice));
+const TURBO_PREVIEWS = import.meta.glob<string>("./assets/vieneu-turbo-previews/*.mp3", { eager: true, query: "?url", import: "default" });
 type VoiceSortKey = "name" | "locale" | "gender";
 type VoiceSortDir = "asc" | "desc";
 
@@ -817,10 +825,8 @@ function App() {
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [voices, setVoices] = useState<AzureVoice[]>([]);
-  const [previewingVieneu, setPreviewingVieneu] = useState(false);
   const [vieneuPreviewError, setVieneuPreviewError] = useState("");
   const vieneuPreviewAudio = useRef<HTMLAudioElement | null>(null);
-  const vieneuPreviewUrl = useRef<string | null>(null);
   const vieneuPreviewRequest = useRef(0);
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [voiceQuery, setVoiceQuery] = useState("");
@@ -835,6 +841,7 @@ function App() {
   const consoleRef = useRef<HTMLDivElement>(null);
   const projectRootRef = useRef("");
   const scanRequestRef = useRef(0);
+  const importRefreshTimers = useRef(new Set<number>());
   const playRequestRef = useRef(0);
 
   const toggleProgress = () => {
@@ -860,26 +867,21 @@ function App() {
   const previewVieneu = async () => {
     const request = ++vieneuPreviewRequest.current;
     vieneuPreviewAudio.current?.pause();
-    if (vieneuPreviewUrl.current) URL.revokeObjectURL(vieneuPreviewUrl.current);
-    vieneuPreviewUrl.current = null;
-    setPreviewingVieneu(true);
     setVieneuPreviewError("");
     try {
-      const bytes = await api.previewVieneu(config.projectRoot, config.vieneuVoice, config.vieneuSteps);
-      if (request !== vieneuPreviewRequest.current) return;
-      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "audio/mpeg" }));
+      const turbo = config.ttsProvider === "vieneu-turbo";
+      const index = turbo
+        ? VIENEU_TURBO_VOICES.indexOf(config.vieneuTurboVoice)
+        : [...VIENEU_RECOMMENDED, ...VIENEU_OTHER].indexOf(config.vieneuVoice);
+      const url = turbo
+        ? TURBO_PREVIEWS[`./assets/vieneu-turbo-previews/${index}.mp3`]
+        : VIENEU_PREVIEWS[`./assets/vieneu-nano-previews/${index}.mp3`];
+      if (!url) throw new Error("Không tìm thấy mẫu giọng.");
       const audio = new Audio(url);
-      vieneuPreviewUrl.current = url;
       vieneuPreviewAudio.current = audio;
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        if (vieneuPreviewUrl.current === url) vieneuPreviewUrl.current = null;
-      };
       await audio.play();
     } catch (error) {
       if (request === vieneuPreviewRequest.current) setVieneuPreviewError(String(error));
-    } finally {
-      setPreviewingVieneu(false);
     }
   };
 
@@ -928,10 +930,8 @@ function App() {
     return () => {
       vieneuPreviewRequest.current += 1;
       vieneuPreviewAudio.current?.pause();
-      if (vieneuPreviewUrl.current) URL.revokeObjectURL(vieneuPreviewUrl.current);
-      vieneuPreviewUrl.current = null;
     };
-  }, [view, settingsSection, config.ttsProvider, config.projectRoot, config.vieneuVoice, config.vieneuSteps]);
+  }, [view, settingsSection, config.ttsProvider, config.vieneuVoice, config.vieneuTurboVoice]);
 
   useLayoutEffect(() => {
     if (restoreProgressFocusRef.current) {
@@ -958,6 +958,11 @@ function App() {
   useEffect(() => {
     projectRootRef.current = savedConfig.projectRoot;
   }, [savedConfig.projectRoot]);
+
+  useEffect(() => () => {
+    for (const timer of importRefreshTimers.current) window.clearTimeout(timer);
+    importRefreshTimers.current.clear();
+  }, []);
 
   useEffect(() => {
     if ((view !== "library" && view !== "hub") || !savedConfig.projectRoot || mutationBusy) return;
@@ -1415,6 +1420,25 @@ function App() {
       setVideos(result.videos);
       setSelected(new Set([result.relativePath]));
       setNotice(`Đã tải ${result.relativePath} + SRT ${result.subtitleLanguage}. Có thể chọn Dub ngay.`);
+      const root = savedConfig.projectRoot;
+      let remaining = 3;
+      const scheduleRefresh = () => {
+        const timer = window.setTimeout(() => {
+          importRefreshTimers.current.delete(timer);
+          if (root !== projectRootRef.current) return;
+          if (mutationLock.current) {
+            scheduleRefresh();
+            return;
+          }
+          const requestId = scanRequestRef.current;
+          void api.scanVideos(root).then((found) => {
+            if (root === projectRootRef.current && requestId === scanRequestRef.current && !mutationLock.current) refreshVideos(found);
+          }).catch(() => {});
+          if (--remaining > 0) scheduleRefresh();
+        }, 3_000);
+        importRefreshTimers.current.add(timer);
+      };
+      scheduleRefresh();
     } catch (error) {
       setNotice(`Không thể tải từ YouTube: ${describeError(error)}`);
     } finally {
@@ -2188,10 +2212,10 @@ function App() {
               </article>
 
               <article className="panel config-panel" hidden={settingsSection !== "voice"}>
-                <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn Azure hoặc VieNeu Nano chạy trên máy.</p></div></div>
+                <div className="panel-title"><span className="number">02</span><div><h2>Giọng nói</h2><p>Chọn giọng nói cho video.</p></div></div>
                 <label>TTS provider</label>
                 <div id="tts-provider" className="provider-options" role="group" aria-label="TTS provider">
-                  {([['azure', 'Azure Speech', 'Giọng chất lượng cao qua Azure'], ['vieneu', 'VieNeu Nano', 'Miễn phí, chạy trên máy']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.ttsProvider === id ? "selected" : ""}`} aria-pressed={config.ttsProvider === id} onClick={() => setConfig({ ...config, ttsProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
+                  {([['azure', 'Azure Speech', 'Giọng chất lượng cao qua Azure'], ['vieneu', 'VieNeu Nano', 'Miễn phí, chạy trên CPU'], ['vieneu-turbo', 'VieNeu Turbo', 'Miễn phí, dùng GPU NVIDIA']] as const).map(([id, title, description]) => <button type="button" key={id} className={`provider-option ${config.ttsProvider === id ? "selected" : ""}`} aria-pressed={config.ttsProvider === id} onClick={() => setConfig({ ...config, ttsProvider: id })}><strong>{title}</strong><span>{description}</span></button>)}
                 </div>
                 {config.ttsProvider === "vieneu" && <>
                   <label htmlFor="vieneu-voice">Giọng VieNeu Nano</label>
@@ -2203,9 +2227,24 @@ function App() {
                   <button type="button" className="secondary-button vieneu-action" aria-pressed={config.vieneuFavorites.includes(config.vieneuVoice)} onClick={() => setConfig({ ...config, vieneuFavorites: config.vieneuFavorites.includes(config.vieneuVoice) ? config.vieneuFavorites.filter((v) => v !== config.vieneuVoice) : [...config.vieneuFavorites, config.vieneuVoice] })}>{config.vieneuFavorites.includes(config.vieneuVoice) ? "★ Đã yêu thích" : "☆ Thêm vào yêu thích"}</button>
                   <label htmlFor="vieneu-steps">Số bước tạo giọng (8–32)</label>
                   <input className="vieneu-input" id="vieneu-steps" type="number" min="8" max="32" step="1" value={config.vieneuSteps} onChange={(event) => setConfig({ ...config, vieneuSteps: Number(event.target.value) })} />
-                  <button type="button" className="secondary-button vieneu-action" disabled={previewingVieneu || !config.projectRoot || !Number.isInteger(config.vieneuSteps) || config.vieneuSteps < 8 || config.vieneuSteps > 32} onClick={() => void previewVieneu()}>{previewingVieneu ? "Đang tạo mẫu…" : "Nghe thử giọng"}</button>
+                  <button type="button" className="secondary-button vieneu-action" onClick={() => void previewVieneu()}>Nghe thử giọng</button>
                   {vieneuPreviewError && <p role="alert">{vieneuPreviewError}</p>}
+                  <p>Mẫu nghe được tạo sẵn với 16 bước.</p>
                   <p>Lần đầu cần tải model và từ điển. Lưu thiết lập để giữ giọng yêu thích.</p>
+                </>}
+                {config.ttsProvider === "vieneu-turbo" && <>
+                  <label htmlFor="vieneu-turbo-voice">Giọng VieNeu Turbo</label>
+                  <select className="vieneu-input" id="vieneu-turbo-voice" value={config.vieneuTurboVoice} onChange={(event) => setConfig({ ...config, vieneuTurboVoice: event.target.value })}>
+                    <optgroup label="Đề xuất">{TURBO_RECOMMENDED.map((voice) => <option key={voice} value={voice}>{config.vieneuTurboFavorites.includes(voice) ? "★ " : ""}{voice === "Hải Đăng" ? "Hải Đăng (Minh Quân)" : voice}</option>)}</optgroup>
+                    {TURBO_OTHER.some((voice) => config.vieneuTurboFavorites.includes(voice)) && <optgroup label="Yêu thích">{TURBO_OTHER.filter((voice) => config.vieneuTurboFavorites.includes(voice)).map((voice) => <option key={voice} value={voice}>★ {voice}</option>)}</optgroup>}
+                    <optgroup label="Các giọng khác">{TURBO_OTHER.filter((voice) => !config.vieneuTurboFavorites.includes(voice)).map((voice) => <option key={voice} value={voice}>{voice}</option>)}</optgroup>
+                  </select>
+                  <button type="button" className="secondary-button vieneu-action" aria-pressed={config.vieneuTurboFavorites.includes(config.vieneuTurboVoice)} onClick={() => setConfig({ ...config, vieneuTurboFavorites: config.vieneuTurboFavorites.includes(config.vieneuTurboVoice) ? config.vieneuTurboFavorites.filter((v) => v !== config.vieneuTurboVoice) : [...config.vieneuTurboFavorites, config.vieneuTurboVoice] })}>{config.vieneuTurboFavorites.includes(config.vieneuTurboVoice) ? "★ Đã yêu thích" : "☆ Thêm vào yêu thích"}</button>
+                  <label htmlFor="vieneu-turbo-batch">Số đoạn mỗi batch (8–64)</label>
+                  <input className="vieneu-input" id="vieneu-turbo-batch" type="number" min="8" max="64" step="1" value={config.vieneuTurboBatchSize} onChange={(event) => setConfig({ ...config, vieneuTurboBatchSize: Number(event.target.value) })} />
+                  <button type="button" className="secondary-button vieneu-action" onClick={() => void previewVieneu()}>Nghe thử giọng</button>
+                  {vieneuPreviewError && <p role="alert">{vieneuPreviewError}</p>}
+                  <p>Lần đầu cần tải PyTorch CUDA và model, dung lượng nhiều GB. Batch lớn cần nhiều VRAM hơn.</p>
                 </>}
                 <label className="live-setting">
                   <input type="checkbox" checked={config.livePlayback} onChange={(event) => {

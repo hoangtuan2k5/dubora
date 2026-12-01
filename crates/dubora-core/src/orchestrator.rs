@@ -581,7 +581,9 @@ pub async fn create_dubs(
     if config.provider == Provider::Edge {
         bail!("Edge TTS is not available in the Rust MVP; use --provider azure");
     }
-    if config.provider == Provider::Vieneu && options.natural_mode.is_some() {
+    if matches!(config.provider, Provider::Vieneu | Provider::VieneuTurbo)
+        && options.natural_mode.is_some()
+    {
         bail!("Natural Voice currently requires Azure Speech");
     }
     if progress.live_enabled() && options.natural_mode.is_some() {
@@ -607,6 +609,13 @@ pub async fn create_dubs(
             .vieneu
             .as_ref()
             .context("Missing VieNeu settings")?
+            .validate()?;
+    }
+    if config.provider == Provider::VieneuTurbo {
+        config
+            .vieneu_turbo
+            .as_ref()
+            .context("Missing VieNeu Turbo settings")?
             .validate()?;
     }
 
@@ -1192,6 +1201,22 @@ async fn create_dub_for_video(
                 )
                 .await?;
             }
+            Provider::VieneuTurbo => {
+                let turbo = config
+                    .vieneu_turbo
+                    .as_ref()
+                    .context("Missing VieNeu Turbo settings")?;
+                crate::tts_vieneu_turbo::generate_all_tts(
+                    turbo,
+                    &config.root,
+                    &config.ffmpeg,
+                    &vi_srt,
+                    &tts_dir,
+                    &label,
+                    progress,
+                )
+                .await?;
+            }
             Provider::Edge => bail!("Edge TTS is not available in the Rust MVP"),
         }
     }
@@ -1444,6 +1469,17 @@ fn output_settings_identity(config: &DubConfig, options: DubOptions) -> String {
                 )
             })
             .unwrap_or_default(),
+        Provider::VieneuTurbo => config
+            .vieneu_turbo
+            .as_ref()
+            .map(|v| {
+                format!(
+                    "vieneu-turbo:{}:{}",
+                    crate::tts_vieneu_turbo::REVISION,
+                    v.voice
+                )
+            })
+            .unwrap_or_default(),
         Provider::Edge => "edge".to_owned(),
     };
     let ai = if options.translate || options.natural_mode.is_some() {
@@ -1645,6 +1681,7 @@ mod tests {
             provider: Provider::Edge,
             azure: None,
             vieneu: None,
+            vieneu_turbo: None,
             gemini: Some(riva),
             ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
         };
@@ -1673,6 +1710,7 @@ mod tests {
                 runtime_path: PathBuf::from("runtime"),
                 g2p_path: PathBuf::from("g2p"),
             }),
+            vieneu_turbo: None,
             gemini: None,
             ffmpeg: crate::ffmpeg::FfmpegPaths::resolve(None),
         };

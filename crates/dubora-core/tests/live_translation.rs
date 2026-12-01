@@ -112,6 +112,7 @@ async fn live_riva_and_vieneu_build_video() -> Result<()> {
         provider: Provider::Vieneu,
         azure: None,
         vieneu: Some(support::config()?),
+        vieneu_turbo: None,
         gemini: Some(GeminiConfig::openai_compatible(
             &std::env::var("DUBORA_TEST_AI_BASE")?,
             "nim/nvidia/riva-translate-4b-instruct-v2",

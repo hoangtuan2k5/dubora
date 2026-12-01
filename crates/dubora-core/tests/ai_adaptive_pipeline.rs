@@ -131,6 +131,7 @@ async fn translation_recovers_from_small_model_output_and_builds_video() -> Resu
         provider: Provider::Vieneu,
         azure: None,
         vieneu: Some(support::config()?),
+        vieneu_turbo: None,
         gemini: Some(GeminiConfig::openai_compatible(
             &base,
             "nim/test-model",

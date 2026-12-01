@@ -11,6 +11,16 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+### Tính năng mới
+
+- Thêm VieNeu Turbo chạy trên GPU NVIDIA với 25 giọng, nghe thử có sẵn và
+  batch 8–64 (mặc định 8). Lần đầu tải runtime Python/PyTorch CUDA và model riêng.
+- Nghe thử ngay 11 giọng VieNeu Nano bằng các mẫu được tạo sẵn.
+
+### Sửa lỗi
+
+- Quét lại thư viện ba lần sau khi tải video YouTube thành công.
+
 ## [4.1.1] - 2026-11-30
 
 ### Sửa lỗi

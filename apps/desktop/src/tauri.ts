@@ -11,10 +11,13 @@ export type AppConfig = {
   azureVoice: string;
   /** Optional expressive style supported by the selected Azure voice. */
   azureVoiceStyle: string;
-  ttsProvider: "azure" | "vieneu";
+  ttsProvider: "azure" | "vieneu" | "vieneu-turbo";
   vieneuVoice: string;
   vieneuSteps: number;
   vieneuFavorites: string[];
+  vieneuTurboVoice: string;
+  vieneuTurboBatchSize: number;
+  vieneuTurboFavorites: string[];
   livePlayback: boolean;
   geminiKeys: string;
   aiProvider: "gemini" | "openai-compatible" | "google-translate";

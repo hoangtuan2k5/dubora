@@ -8,12 +8,15 @@ with sync_playwright() as p:
     page.add_init_script('''
       window.testVideos = ['one.mp4', 'two.mp4', 'three.mp4'].map(relativePath => ({relativePath, hasSrt:true, hasOutput:true, addedAt:1}));
       window.scanRoots = [];
+      window.scanTimes = [];
+      window.playedAudio = '';
+      HTMLMediaElement.prototype.play = function() { window.playedAudio = this.src; return Promise.resolve(); };
       window.deleteRoots = [];
-      window.testConfig = { projectRoot:'/project', azureKey:'key', azureRegion:'southeastasia', azureVoice:'voice', azureVoiceStyle:'', ttsProvider:'azure', vieneuVoice:'Hữu Quân', vieneuSteps:16, vieneuFavorites:[], livePlayback:false, geminiKeys:'', aiProvider:'gemini', geminiModel:'model', aiBaseUrl:'', aiModel:'', aiApiKey:'', playlists:[{id:'p',projectRoot:'/project',name:'Test',videoPaths:['one.mp4','two.mp4','three.mp4']}] };
+      window.testConfig = { projectRoot:'/project', azureKey:'key', azureRegion:'southeastasia', azureVoice:'voice', azureVoiceStyle:'', ttsProvider:'azure', vieneuVoice:'Hữu Quân', vieneuSteps:16, vieneuFavorites:[], vieneuTurboVoice:'Hải Đăng', vieneuTurboBatchSize:8, vieneuTurboFavorites:[], livePlayback:false, geminiKeys:'', aiProvider:'gemini', geminiModel:'model', aiBaseUrl:'', aiModel:'', aiApiKey:'', playlists:[{id:'p',projectRoot:'/project',name:'Test',videoPaths:['one.mp4','two.mp4','three.mp4']}] };
       window.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback: () => {}, convertFileSrc: () => 'data:video/mp4;base64,', invoke: async (cmd,args) => {
         if(cmd==='get_config') return window.testConfig;
         if(cmd==='get_ffmpeg_status') return {ready:true,path:'ffmpeg',message:'OK'};
-        if(cmd==='scan_videos') { window.scanRoots.push(args.root); const result = args.root === '/other' ? [{relativePath:'other.mp4',hasSrt:true,hasOutput:false,addedAt:1}] : [...window.testVideos]; if(window.holdScan && args.root === '/project') { await new Promise(resolve => { window.releaseScan = resolve; }); window.oldScanReturned = true; } return result; }
+        if(cmd==='scan_videos') { window.scanRoots.push(args.root); window.scanTimes.push(performance.now()); const result = args.root === '/other' ? [{relativePath:'other.mp4',hasSrt:true,hasOutput:false,addedAt:1}] : [...window.testVideos]; if(window.holdScan && args.root === '/project') { await new Promise(resolve => { window.releaseScan = resolve; }); window.oldScanReturned = true; } return result; }
         if(cmd==='save_config') { if(window.holdSave) await new Promise(resolve => { window.releaseSave = resolve; }); if(JSON.stringify(args.expectedConfig)!==JSON.stringify(window.testConfig)) throw 'Thiết lập đã thay đổi ở cửa sổ khác'; window.testConfig=args.config; return {createdDirs:[]}; }
         if(cmd==='import_youtube') { window.importRoot=args.request.root; await new Promise(resolve => { window.releaseImport = resolve; }); return {relativePath:'other.mp4', subtitleLanguage:'vi', videos:[{relativePath:'other.mp4',hasSrt:true,hasOutput:false,addedAt:1}]}; }
         if(cmd==='remove_deleted_from_playlists') { window.testConfig = {...window.testConfig, playlists:window.testConfig.playlists.map(p => p.projectRoot===args.root ? {...p,videoPaths:p.videoPaths.filter(v=>!args.paths.includes(v))} : p)}; return window.testConfig; }
@@ -23,6 +26,28 @@ with sync_playwright() as p:
       }};
     ''')
     page.goto('http://127.0.0.1:4178', wait_until='networkidle')
+    page.get_by_role('button', name='Thiết lập', exact=True).click()
+    page.get_by_role('button', name='Giọng nói', exact=True).click()
+    page.get_by_role('button', name='VieNeu Nano', exact=False).click()
+    page.get_by_role('button', name='Nghe thử giọng').click()
+    page.wait_for_function("window.playedAudio.includes('/vieneu-nano-previews/0.mp3')")
+    page.locator('#vieneu-voice').select_option('Mỹ Duyên')
+    page.get_by_role('button', name='Nghe thử giọng').click()
+    page.wait_for_function("window.playedAudio.includes('/vieneu-nano-previews/2.mp3')")
+    page.get_by_role('button', name='VieNeu Turbo', exact=False).click()
+    assert page.locator('#vieneu-turbo-voice option').count() == 25
+    assert page.locator('#vieneu-turbo-batch').get_attribute('min') == '8'
+    assert page.locator('#vieneu-turbo-batch').get_attribute('max') == '64'
+    assert page.locator('#vieneu-turbo-batch').input_value() == '8'
+    page.locator('#vieneu-turbo-batch').fill('64')
+    assert page.locator('#vieneu-turbo-batch').input_value() == '64'
+    page.locator('#vieneu-turbo-batch').fill('8')
+    page.get_by_role('button', name='Nghe thử giọng').click()
+    page.wait_for_function("window.playedAudio.includes('/vieneu-turbo-previews/4.mp3')")
+    page.locator('#vieneu-turbo-voice').select_option('Mỹ Duyên')
+    page.get_by_role('button', name='Nghe thử giọng').click()
+    page.wait_for_function("window.playedAudio.includes('/vieneu-turbo-previews/19.mp3')")
+    page.get_by_role('button', name='Thư viện', exact=False).click()
     page.get_by_role('button', name='Dạng lưới').click()
     page.get_by_role('checkbox', name='Chọn one.mp4').check()
     page.get_by_role('checkbox', name='Chọn two.mp4').check()
@@ -109,6 +134,11 @@ with sync_playwright() as p:
     assert page.get_by_role('button', name='Xóa đã chọn', exact=False).is_disabled()
     page.evaluate('window.releaseImport()')
     page.get_by_text('Đã tải other.mp4', exact=False).wait_for()
+    page.get_by_role('button', name='Thiết lập', exact=True).click()
+    page.evaluate('window.scanTimes = []')
+    page.wait_for_function('window.scanTimes.length >= 3', timeout=11000)
+    intervals = page.evaluate('window.scanTimes.slice(0, 3).map((t, i, a) => i ? t - a[i - 1] : 3000)')
+    assert all(2900 <= interval < 4000 for interval in intervals), intervals
     page.reload(wait_until='networkidle')
     page.get_by_role('checkbox', name='Chọn one.mp4').check()
     page.evaluate('window.holdDelete = true')

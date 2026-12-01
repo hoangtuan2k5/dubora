@@ -546,6 +546,7 @@ mod integration_tests {
             provider: crate::Provider::Vieneu,
             azure: None,
             vieneu: Some(config),
+            vieneu_turbo: None,
             gemini: None,
             ffmpeg: ffmpeg.clone(),
         };

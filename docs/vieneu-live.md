@@ -6,8 +6,16 @@ files from Hugging Face into `<project root>/work/.models/`; subsequent runs
 reuse them. Dubora pins and verifies each file with SHA-256. An internet
 connection is needed for the initial download.
 
-Select any of the 11 preset voices and 8–32 inference steps. The default is 16 steps. Favorite voices are saved in settings, and the preview button generates the selected voice with the selected step count. Natural Voice currently requires Azure;
+Select any of the 11 preset voices and 8–32 inference steps. The default is 16 steps. Favorite voices are saved in settings. The preview button plays a bundled sample generated with 16 steps without downloading the model. Natural Voice currently requires Azure;
 subtitle translation still requires the configured AI provider.
+
+**VieNeu Turbo** is a separate Windows option for NVIDIA CUDA GPUs. It uses
+Python 3.13 and PyTorch 2.8 with CUDA 12.8 in a private runtime under
+`<project root>/work/.models/`. The runtime, dependencies, and model download
+on first use and require several GB of disk space and an internet connection.
+No system Python installation is required. Select one of 25 voices and a batch
+size from 8 to 64; the default is 8. If GPU memory is insufficient, reduce the
+batch size. Preview audio is bundled and does not require the GPU or download.
 
 Enable live playback in settings to watch the source video while its voice
 segments are generated. The player pauses to buffer when it reaches a segment

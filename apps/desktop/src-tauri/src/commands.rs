@@ -72,6 +72,9 @@ pub struct AppConfig {
     pub vieneu_voice: String,
     pub vieneu_steps: usize,
     pub vieneu_favorites: Vec<String>,
+    pub vieneu_turbo_voice: String,
+    pub vieneu_turbo_batch_size: usize,
+    pub vieneu_turbo_favorites: Vec<String>,
     pub live_playback: bool,
     pub gemini_keys: String,
     pub ai_provider: String,
@@ -103,6 +106,9 @@ impl Default for AppConfig {
             vieneu_voice: "Hữu Quân".to_owned(),
             vieneu_steps: 16,
             vieneu_favorites: Vec::new(),
+            vieneu_turbo_voice: "Hải Đăng".to_owned(),
+            vieneu_turbo_batch_size: 8,
+            vieneu_turbo_favorites: Vec::new(),
             live_playback: false,
             gemini_keys: String::new(),
             ai_provider: "gemini".to_owned(),
@@ -362,7 +368,10 @@ pub fn save_config(
     if root.is_empty() {
         return Err("Chưa chọn thư mục dự án".to_owned());
     }
-    if !matches!(config.tts_provider.as_str(), "azure" | "vieneu") {
+    if !matches!(
+        config.tts_provider.as_str(),
+        "azure" | "vieneu" | "vieneu-turbo"
+    ) {
         return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned());
     }
     dubora_core::tts_vieneu::validate_voice_and_steps(&config.vieneu_voice, config.vieneu_steps)
@@ -373,6 +382,19 @@ pub fn save_config(
         .any(|v| !dubora_core::tts_vieneu::VOICES.contains(&v.as_str()))
     {
         return Err("Giọng yêu thích không hợp lệ".into());
+    }
+    dubora_core::tts_vieneu_turbo::TurboConfig {
+        voice: config.vieneu_turbo_voice.clone(),
+        batch_size: config.vieneu_turbo_batch_size,
+    }
+    .validate()
+    .map_err(|e| format!("{e:#}"))?;
+    if config
+        .vieneu_turbo_favorites
+        .iter()
+        .any(|v| !dubora_core::tts_vieneu_turbo::VOICES.contains(&v.as_str()))
+    {
+        return Err("Giọng Turbo yêu thích không hợp lệ".into());
     }
     let created_dirs = dubora_core::ensure_project_layout(Path::new(root))
         .map_err(|error| format!("{error:#}"))?;
@@ -863,9 +885,10 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
     let provider = match saved.tts_provider.as_str() {
         "azure" => Provider::Azure,
         "vieneu" => Provider::Vieneu,
+        "vieneu-turbo" => Provider::VieneuTurbo,
         _ => return Err("Nhà cung cấp giọng nói không hợp lệ".to_owned()),
     };
-    if provider == Provider::Vieneu && request.natural_voice {
+    if matches!(provider, Provider::Vieneu | Provider::VieneuTurbo) && request.natural_voice {
         return Err(
             "Natural Voice hiện cần Azure Speech; hãy tắt tùy chọn này khi dùng giọng cục bộ."
                 .to_owned(),
@@ -887,6 +910,14 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
         azure,
         vieneu: if provider == Provider::Vieneu {
             Some(vieneu_config(&app, saved.vieneu_voice, saved.vieneu_steps)?)
+        } else {
+            None
+        },
+        vieneu_turbo: if provider == Provider::VieneuTurbo {
+            Some(dubora_core::tts_vieneu_turbo::TurboConfig {
+                voice: saved.vieneu_turbo_voice,
+                batch_size: saved.vieneu_turbo_batch_size,
+            })
         } else {
             None
         },
@@ -1634,6 +1665,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("dubora-app-{unique}"));
         let path = directory.join("config.json");
         assert_eq!(read_config(&path).unwrap(), AppConfig::default());
+        assert_eq!(AppConfig::default().vieneu_turbo_batch_size, 8);
 
         let config = AppConfig {
             project_root: "C:\\Videos".to_owned(),
@@ -1645,6 +1677,9 @@ mod tests {
             vieneu_voice: "Mỹ Duyên".to_owned(),
             vieneu_steps: 24,
             vieneu_favorites: vec!["Mỹ Duyên".to_owned()],
+            vieneu_turbo_voice: "Trúc Ly".to_owned(),
+            vieneu_turbo_batch_size: 64,
+            vieneu_turbo_favorites: vec!["Trúc Ly".to_owned()],
             live_playback: true,
             gemini_keys: "key1,key2".to_owned(),
             ai_provider: "openai-compatible".to_owned(),
@@ -1666,6 +1701,7 @@ mod tests {
         assert!(loaded.azure_voice_style.is_empty());
         assert_eq!(loaded.ai_provider, "gemini");
         assert_eq!(loaded.tts_provider, "azure");
+        assert_eq!(loaded.vieneu_turbo_batch_size, 8);
         fs::write(&legacy_path, br#"{"ttsProvider":"korva","korvaSteps":24}"#).unwrap();
         let migrated = read_config(&legacy_path).unwrap();
         assert_eq!(migrated.tts_provider, "vieneu");

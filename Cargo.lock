@@ -1090,6 +1090,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "zip",
 ]
 
 [[package]]

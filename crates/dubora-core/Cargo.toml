@@ -24,5 +24,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hound = "3.5"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true

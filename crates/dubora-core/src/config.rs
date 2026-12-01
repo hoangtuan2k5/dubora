@@ -21,6 +21,8 @@ pub enum Provider {
     Azure,
     Edge,
     Vieneu,
+    #[serde(rename = "vieneu-turbo")]
+    VieneuTurbo,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -205,6 +207,7 @@ pub struct DubConfig {
     pub provider: Provider,
     pub azure: Option<AzureConfig>,
     pub vieneu: Option<crate::tts_vieneu::VieNeuConfig>,
+    pub vieneu_turbo: Option<crate::tts_vieneu_turbo::TurboConfig>,
     pub gemini: Option<GeminiConfig>,
     pub ffmpeg: FfmpegPaths,
 }

@@ -10,8 +10,8 @@ Create Vietnamese dubbed videos from video files and matching SRT subtitles.
 
 1. Open the link above and find **Assets**.
 2. For 64-bit Windows, download `Dubora-x64-installer-…-setup.exe` and run the installer.
-3. Open Dubora, choose a project folder, and select Azure Speech or VieNeu Nano in
-   **Thiết lập** (Settings). Azure requires a Speech key; VieNeu Nano runs locally
+3. Open Dubora, choose a project folder, and select Azure Speech, VieNeu Nano, or VieNeu Turbo in
+   **Thiết lập** (Settings). Azure requires a Speech key; VieNeu runs locally
    without a key. Configure an AI provider for subtitle translation or Natural Voice.
 
 The installer includes FFmpeg, yt-dlp, and ONNX Runtime; Rust, Python, and Node.js are not required.
@@ -33,13 +33,17 @@ The pipeline:
 2. Find the matching `.srt` file in `assets/srt/`.
 3. Clean rolling/duplicated subtitles.
 4. Treat cleaned subtitles as Vietnamese by default.
-5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest by default, or VieNeu Nano on desktop.
+5. Generate Vietnamese voiceover with Azure Florian Dragon HD Latest by default, VieNeu Nano, or VieNeu Turbo on desktop.
 6. Build final MP4 with Vietnamese audio only.
 7. Write a companion Vietnamese SRT beside the MP4 with the same basename for player auto-loading.
    Natural Voice groups complete sentences and times them to rendered speech; the legacy pipeline
    copies the cleaned Vietnamese SRT.
 
 VieNeu Nano downloads its model on first use. Settings let users choose a voice, save favorites, select 8–32 steps, and preview speech. See [voice and live playback](docs/vieneu-live.md).
+
+VieNeu Turbo requires an NVIDIA CUDA GPU. On first use, it downloads a private
+Python/PyTorch CUDA runtime and model, which require several GB of storage.
+Settings provide 25 voices and a batch size from 8 to 64, defaulting to 8.
 
 The Rust implementation ships one shared pipeline through:
 
