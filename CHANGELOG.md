@@ -11,6 +11,8 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.2.0] - 2026-12-01
+
 ### Tính năng mới
 
 - Thêm VieNeu Turbo chạy trên GPU NVIDIA với 25 giọng, nghe thử có sẵn và
