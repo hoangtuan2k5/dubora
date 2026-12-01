@@ -122,6 +122,8 @@ jobs:
           $env:DUBORA_FFPROBE = "$env:GITHUB_WORKSPACE/apps/desktop/src-tauri/resources/ffmpeg/ffprobe.exe"
           cargo test -p dubora-app --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p dubora-core --lib tts_vieneu_turbo::tests::embedded_python_ignores_user_packages -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p dubora-core --lib tts_vieneu::integration_tests::generates_segment_and_reuses_cache -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

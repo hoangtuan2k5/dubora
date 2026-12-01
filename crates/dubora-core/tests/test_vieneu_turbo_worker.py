@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -64,6 +65,29 @@ class TurboWorkerTest(unittest.TestCase):
     def test_invalid_audio_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "không hợp lệ"):
             self.run_worker([np.array([float("nan")]), np.array([0.1])])
+
+    def test_worker_reports_the_underlying_exception(self):
+        script = """
+import json, runpy, sys
+def fail(*args, **kwargs):
+    try:
+        raise ValueError("underlying problem")
+    except ValueError as error:
+        raise RuntimeError("wrapped problem") from error
+json.loads = fail
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "job.json"
+            manifest.write_text("{}", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(worker_path), str(manifest), directory],
+                capture_output=True, text=True,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Traceback", result.stderr)
+        self.assertIn("Root cause: ValueError: underlying problem", result.stderr)
 
 
 if __name__ == "__main__":

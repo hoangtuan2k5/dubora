@@ -27,6 +27,12 @@ pub const REVISION: &str = concat!(
 );
 #[cfg(any(windows, test))]
 const RUNTIME_VERSION: &str = "python-3.13.7-pytorch-2.8.0-cu128-vieneu-3.8.5-v1";
+#[cfg(any(windows, test))]
+const PYTHON_URL: &str = "https://www.python.org/ftp/python/3.13.7/python-3.13.7-embed-amd64.zip";
+#[cfg(any(windows, test))]
+const PYTHON_SHA256: &str = "f6cca216a359be84797cabb54149ce5e062afb16cc7567eb7fc51cacb2d86b65";
+#[cfg(any(windows, test))]
+const PYTHON_PATHS: &str = "python313.zip\n.\nLib\\site-packages\nimport site\n";
 pub const VOICES: &[&str] = &[
     "Adam bựa",
     "Trúc Ly",
@@ -234,9 +240,9 @@ async fn install_runtime(
     let python_zip = base.join("python.zip");
     download(
         &client,
-        "https://www.python.org/ftp/python/3.13.7/python-3.13.7-embed-amd64.zip",
+        PYTHON_URL,
         &python_zip,
-        "f6cca216a359be84797cabb54149ce5e062afb16cc7567eb7fc51cacb2d86b65",
+        PYTHON_SHA256,
         40_000_000,
         video,
         progress,
@@ -246,10 +252,7 @@ async fn install_runtime(
     let _ = fs::remove_file(&python_zip);
     let site = base.join("Lib").join("site-packages");
     fs::create_dir_all(&site)?;
-    fs::write(
-        base.join("python313._pth"),
-        "python313.zip\n.\nLib\\site-packages\nimport site\n",
-    )?;
+    fs::write(base.join("python313._pth"), PYTHON_PATHS)?;
     let pip_whl = base.join("pip.whl");
     download(
         &client,
@@ -281,7 +284,6 @@ async fn install_runtime(
     let mut torch = python_command(&exe);
     torch
         .args([
-            "-I",
             "-m",
             "pip",
             "--isolated",
@@ -301,7 +303,6 @@ async fn install_runtime(
     progress.event(ProgressEvent::new(Stage::Tts, video, message));
     let mut sdk = python_command(&exe);
     sdk.args([
-        "-I",
         "-m",
         "pip",
         "--isolated",
@@ -342,11 +343,11 @@ impl Drop for ManagedChild {
 }
 
 fn python_command(program: &Path) -> Command {
-    let command = Command::new(program);
+    let mut command = Command::new(program);
+    command.arg("-I");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut command = command;
         command.creation_flags(0x08000000);
         command
     }
@@ -406,11 +407,10 @@ fn run_worker(
     let log = File::create(&log_path)?;
     let mut child = ManagedChild(
         python_command(python)
-            .arg("-u")
+            .args(["-X", "utf8", "-u"])
             .arg(&script)
             .arg(&manifest)
             .arg(base)
-            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))
@@ -540,6 +540,118 @@ pub async fn generate_all_tts(
 mod tests {
     use super::*;
     use crate::progress::NoopProgress;
+
+    #[test]
+    fn python_ignores_user_packages_and_pythonpath() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let user_base = directory.path().join("user");
+        let user_site = Command::new(python)
+            .env("PYTHONUSERBASE", &user_base)
+            .args(["-c", "import site; print(site.getusersitepackages())"])
+            .output()?;
+        assert!(user_site.status.success());
+        let user_site = PathBuf::from(String::from_utf8(user_site.stdout)?.trim());
+        fs::create_dir_all(&user_site)?;
+        fs::write(user_site.join("dubora_user_probe.py"), "")?;
+        let injected_path = directory.path().join("pythonpath");
+        fs::create_dir_all(&injected_path)?;
+        fs::write(injected_path.join("dubora_path_probe.py"), "")?;
+        let unisolated = Command::new(python)
+            .env("PYTHONUSERBASE", &user_base)
+            .env("PYTHONPATH", &injected_path)
+            .env_remove("PYTHONNOUSERSITE")
+            .args(["-c", "import dubora_user_probe, dubora_path_probe"])
+            .output()?;
+        assert!(
+            unisolated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&unisolated.stderr)
+        );
+        let probe = "import importlib.util, sys; assert sys.flags.no_user_site; assert importlib.util.find_spec('dubora_user_probe') is None; assert importlib.util.find_spec('dubora_path_probe') is None";
+        let output = python_command(Path::new(python))
+            .env("PYTHONUSERBASE", &user_base)
+            .env("PYTHONPATH", &injected_path)
+            .args(["-c", probe])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn embedded_python_ignores_user_packages() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let base = directory.path().join("runtime");
+        fs::create_dir_all(&base)?;
+        let archive = directory.path().join("python.zip");
+        download(
+            &reqwest::Client::new(),
+            PYTHON_URL,
+            &archive,
+            PYTHON_SHA256,
+            40_000_000,
+            "test",
+            &NoopProgress,
+        )
+        .await?;
+        zip::ZipArchive::new(File::open(archive)?)?.extract(&base)?;
+        let site = base.join("Lib").join("site-packages");
+        fs::create_dir_all(&site)?;
+        fs::write(base.join("python313._pth"), PYTHON_PATHS)?;
+        fs::write(site.join("dubora_local_probe.py"), "")?;
+
+        let appdata = directory.path().join("appdata");
+        let user_site = appdata
+            .join("Python")
+            .join("Python313")
+            .join("site-packages");
+        fs::create_dir_all(&user_site)?;
+        fs::write(
+            user_site.join("torchvision.py"),
+            "raise RuntimeError('user package loaded')",
+        )?;
+        let python = base.join("python.exe");
+        let unisolated = Command::new(&python)
+            .env("APPDATA", &appdata)
+            .env_remove("PYTHONUSERBASE")
+            .args(["-c", "import torchvision"])
+            .output()?;
+        assert!(!unisolated.status.success());
+        assert!(String::from_utf8_lossy(&unisolated.stderr).contains("user package loaded"));
+        let isolated = python_command(&python)
+            .env("APPDATA", &appdata)
+            .env_remove("PYTHONUSERBASE")
+            .args(["-c", "import importlib.util, sys, dubora_local_probe; assert sys.flags.no_user_site; assert importlib.util.find_spec('torchvision') is None"])
+            .output()?;
+        assert!(
+            isolated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&isolated.stderr)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn completed_runtime_is_reused() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let runtime = directory
+            .path()
+            .join("work/.models/vieneu-turbo-python-3.13.7-v1");
+        fs::create_dir_all(&runtime)?;
+        fs::write(runtime.join(".ready"), RUNTIME_VERSION)?;
+        fs::write(runtime.join("python.exe"), b"existing")?;
+        assert_eq!(
+            install_runtime(directory.path(), "test", &NoopProgress).await?,
+            runtime.join("python.exe")
+        );
+        assert_eq!(fs::read(runtime.join("python.exe"))?, b"existing");
+        Ok(())
+    }
 
     #[test]
     fn voices_batch_limits_and_cache_identity() -> Result<()> {

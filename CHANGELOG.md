@@ -11,6 +11,13 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.2.3] - 2026-12-01
+
+### Sửa lỗi
+
+- Cô lập Python của VieNeu Turbo khỏi các gói Python cài riêng của người dùng,
+  tránh xung đột thư viện khi nạp model, và hiển thị nguyên nhân lỗi chi tiết hơn.
+
 ## [4.2.2] - 2026-12-01
 
 ### Sửa lỗi

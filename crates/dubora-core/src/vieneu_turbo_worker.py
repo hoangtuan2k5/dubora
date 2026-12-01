@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 
 MODEL_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
@@ -81,5 +82,10 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        print(f"VieNeu Turbo: {error}", file=sys.stderr, flush=True)
+        traceback.print_exc()
+        cause = error
+        while cause.__cause__ is not None:
+            cause = cause.__cause__
+        if cause is not error:
+            print(f"Root cause: {type(cause).__name__}: {cause}", file=sys.stderr, flush=True)
         sys.exit(1)
