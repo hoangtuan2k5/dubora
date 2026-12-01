@@ -11,6 +11,13 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.2.1] - 2026-12-01
+
+### Sửa lỗi
+
+- Thử lại bước hoàn tất cài đặt runtime VieNeu Turbo khi Windows tạm khóa
+  thư mục (`Access is denied` / `os error 5`).
+
 ## [4.2.0] - 2026-12-01
 
 ### Tính năng mới
