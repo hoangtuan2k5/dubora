@@ -44,6 +44,11 @@ jobs:
         with:
           workspaces: ". -> target"
 
+      - name: Install FFmpeg for audio tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Test Rust core and CLI
         run: cargo test -p dubora-core -p dubora-cli
 
