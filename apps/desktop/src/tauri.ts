@@ -113,6 +113,7 @@ export type LivePlayback = {
   saveVideo: boolean;
   background: boolean;
   decisionMade: boolean;
+  outputSaved: boolean;
   error: string | null;
 };
 
@@ -165,6 +166,7 @@ export const api = {
   decideLiveSave: (liveId: string, save: boolean) => invoke<void>("decide_live_save", { liveId, save }),
   closeLivePlayback: (liveId: string, keepProcessing: boolean) =>
     invoke<void>("close_live_playback", { liveId, keepProcessing }),
+  finishLivePlayback: (liveId: string) => invoke<void>("finish_live_playback", { liveId }),
   listVoices: (azureKey: string, azureRegion: string) =>
     invoke<AzureVoice[]>("list_voices", { request: { azureKey, azureRegion } }),
   defaultAzureVoice: () => invoke<string>("default_azure_voice"),

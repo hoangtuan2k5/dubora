@@ -36,6 +36,7 @@ pub fn run() {
             commands::set_live_save,
             commands::decide_live_save,
             commands::close_live_playback,
+            commands::finish_live_playback,
             commands::import_youtube,
             commands::list_voices,
             commands::default_azure_voice,

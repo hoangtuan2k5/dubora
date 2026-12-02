@@ -1364,6 +1364,14 @@ h1 {
   color: var(--quiet);
 }
 
+.live-save-ready {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .live-dialog-overlay {
   position: fixed;
   z-index: 100;

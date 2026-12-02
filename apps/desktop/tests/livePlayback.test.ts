@@ -11,7 +11,7 @@ const state: LivePlayback = {
     { index: 2, path: "/2.mp3", start: 3.8, end: 5 },
   ],
   bufferedThrough: 7, generationDone: false, saveVideo: false,
-  background: false, decisionMade: false, error: null,
+  background: false, decisionMade: false, outputSaved: false, error: null,
 };
 
 test("buffers before ungenerated audio, including after a seek", () => {

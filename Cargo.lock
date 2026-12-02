@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "dubora-app"
-version = "4.3.1"
+version = "4.3.2"
 dependencies = [
  "anyhow",
  "dubora-core",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "dubora-cli"
-version = "4.3.1"
+version = "4.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "dubora-core"
-version = "4.3.1"
+version = "4.3.2"
 dependencies = [
  "anyhow",
  "futures-util",

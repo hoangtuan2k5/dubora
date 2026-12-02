@@ -39,6 +39,8 @@ struct LiveJob {
     save_video: bool,
     background: bool,
     decision: Option<bool>,
+    playback_ended: bool,
+    output_saved: bool,
     error: Option<String>,
 }
 
@@ -55,6 +57,7 @@ pub struct LivePlayback {
     save_video: bool,
     background: bool,
     decision_made: bool,
+    output_saved: bool,
     error: Option<String>,
 }
 
@@ -289,6 +292,7 @@ pub fn get_live_playback(job_id: String) -> Result<Option<LivePlayback>, String>
         save_video: job.save_video,
         background: job.background,
         decision_made: job.decision.is_some(),
+        output_saved: job.output_saved,
         error: job.error.clone(),
     }))
 }
@@ -337,10 +341,44 @@ pub fn close_live_playback(live_id: String, keep_processing: bool) -> Result<(),
         .filter(|job| job.id == live_id)
         .ok_or("Tác vụ phát trực tiếp không còn hoạt động")?;
     job.background = true;
-    if !keep_processing {
+    if !keep_processing && !job.output_saved {
         LIVE_STOP_CURRENT.store(true, Ordering::Release);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn finish_live_playback(live_id: String) -> Result<(), String> {
+    let mut current = LIVE_JOB
+        .lock()
+        .map_err(|_| "Không thể cập nhật trình phát")?;
+    let job = current
+        .as_mut()
+        .filter(|job| job.id == live_id)
+        .ok_or("Tác vụ phát trực tiếp không còn hoạt động")?;
+    job.playback_ended = true;
+    Ok(())
+}
+
+async fn wait_for_saved_live_viewer(job_id: &str, video: &str) {
+    loop {
+        let watching_saved = LIVE_JOB.lock().ok().is_some_and(|current| {
+            current.as_ref().is_some_and(|job| {
+                job.job_id == job_id
+                    && job.video == video
+                    && job.output_saved
+                    && !job.background
+                    && !job.playback_ended
+            })
+        });
+        if !watching_saved
+            || DUB_CANCEL.load(Ordering::Acquire)
+            || LIVE_STOP_CURRENT.load(Ordering::Acquire)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -1089,6 +1127,8 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                             save_video: false,
                             background: false,
                             decision: None,
+                            playback_ended: false,
+                            output_saved: false,
                             error: None,
                         };
                         *LIVE_JOB
@@ -1208,9 +1248,35 @@ pub fn start_dub(app: AppHandle, request: StartDubRequest) -> Result<String, Str
                             result = Err(anyhow::anyhow!("Dub job cancelled"));
                             break;
                         }
-                        if let Err(error) =
-                            create_dubs(&config, Some(Path::new(&target)), options, &reporter).await
+                        let video_result =
+                            create_dubs(&config, Some(Path::new(&target)), options, &reporter)
+                                .await;
+                        if let Ok(outputs) = &video_result
+                            && !outputs.is_empty()
+                            && let Ok(mut current) = LIVE_JOB.lock()
+                            && let Some(job) = current.as_mut().filter(|job| {
+                                job.job_id == task_job_id
+                                    && job.video == target
+                                    && job.decision == Some(true)
+                            })
                         {
+                            job.output_saved = true;
+                        }
+                        // Keep the current preview until it ends or moves to the background.
+                        wait_for_saved_live_viewer(&task_job_id, &target).await;
+                        if DUB_CANCEL.load(Ordering::Acquire) {
+                            result = Err(anyhow::anyhow!("Dub job cancelled"));
+                            break;
+                        }
+                        if video_result.is_ok() && LIVE_STOP_CURRENT.swap(false, Ordering::AcqRel) {
+                            reporter.event(ProgressEvent::new(
+                                Stage::Skip,
+                                &target,
+                                format!("Đã dừng video {target}"),
+                            ));
+                            continue;
+                        }
+                        if let Err(error) = video_result {
                             let detail = format!("{error:#}");
                             if LIVE_STOP_CURRENT.swap(false, Ordering::AcqRel)
                                 && !DUB_CANCEL.load(Ordering::Acquire)
@@ -1500,6 +1566,76 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[tokio::test]
+    async fn early_save_keeps_player_open_until_finished_or_closed() {
+        DUB_CANCEL.store(false, Ordering::Release);
+        LIVE_STOP_CURRENT.store(false, Ordering::Release);
+        *LIVE_JOB.lock().unwrap() = Some(LiveJob {
+            id: "live-test".into(),
+            job_id: "job-test".into(),
+            video: "one.mp4".into(),
+            playback: VideoPlayback {
+                video_path: "one.mp4".into(),
+                cues: Vec::new(),
+            },
+            segments: Vec::new(),
+            tts_dir: PathBuf::new(),
+            ffmpeg: FfmpegPaths::resolve(None),
+            ready: std::collections::HashSet::new(),
+            clips: Vec::new(),
+            generation_done: true,
+            save_video: true,
+            background: false,
+            decision: Some(true),
+            playback_ended: false,
+            output_saved: true,
+            error: None,
+        });
+        let mut wait = Box::pin(wait_for_saved_live_viewer("job-test", "one.mp4"));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut wait)
+                .await
+                .is_err()
+        );
+        finish_live_playback("live-test".into()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+
+        LIVE_JOB.lock().unwrap().as_mut().unwrap().playback_ended = false;
+        let mut wait = Box::pin(wait_for_saved_live_viewer("job-test", "one.mp4"));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut wait)
+                .await
+                .is_err()
+        );
+        close_live_playback("live-test".into(), false).unwrap();
+        assert!(!LIVE_STOP_CURRENT.load(Ordering::Acquire));
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+
+        LIVE_JOB.lock().unwrap().as_mut().unwrap().background = false;
+        tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            wait_for_saved_live_viewer("job-test", "another.mp4"),
+        )
+        .await
+        .unwrap();
+        let mut wait = Box::pin(wait_for_saved_live_viewer("job-test", "one.mp4"));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut wait)
+                .await
+                .is_err()
+        );
+        DUB_CANCEL.store(true, Ordering::Release);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+        DUB_CANCEL.store(false, Ordering::Release);
+        *LIVE_JOB.lock().unwrap() = None;
+    }
 
     #[cfg(unix)]
     #[test]

@@ -252,8 +252,10 @@ function VideoPlayer({
   live = null,
   duckOriginal = false,
   onLiveSaveChange,
+  onLiveSaveNow,
   onLiveEnded,
   liveSavePending = false,
+  liveSaveError = "",
   livePolish = false,
   liveStatus = "",
 }: {
@@ -264,8 +266,10 @@ function VideoPlayer({
   live?: LivePlayback | null;
   duckOriginal?: boolean;
   onLiveSaveChange?: (save: boolean) => void;
+  onLiveSaveNow?: () => void;
   onLiveEnded?: () => void;
   liveSavePending?: boolean;
+  liveSaveError?: string;
   livePolish?: boolean;
   liveStatus?: string;
 }) {
@@ -491,6 +495,13 @@ function VideoPlayer({
           <label><input type="checkbox" disabled={liveSavePending || live.decisionMade} checked={live.saveVideo} onChange={(event) => onLiveSaveChange?.(event.target.checked)} /> Lưu video sau khi xem</label>
           <label>Âm lượng <input type="range" min="0" max="1" step="0.05" value={volume} onChange={(event) => setVolume(Number(event.target.value))} /></label>
           <span role="status">{audioError || (buffering ? liveStatus || "Đang chờ tạo đoạn giọng tiếp theo…" : "Đang xem trực tiếp")}</span>
+          {live.generationDone && !live.error && (
+            <div className="live-save-ready" role="status">
+              <span>{live.outputSaved ? "Đã lưu video vào thư mục outputs." : live.decisionMade && live.saveVideo ? "Đang lưu video…" : "Đã tạo xong giọng. Bạn có thể lưu video ngay."}</span>
+              {!live.decisionMade && <button className="secondary-button" disabled={liveSavePending} onClick={onLiveSaveNow}>Lưu ngay</button>}
+            </div>
+          )}
+          {liveSaveError && <span role="alert">{liveSaveError}</span>}
           {livePolish && <span>Bản xem chưa áp dụng EQ hoặc chuẩn hóa âm lượng; video được lưu sẽ áp dụng các tùy chọn đã chọn.</span>}
         </div>
       )}
@@ -797,6 +808,7 @@ function App() {
   const [liveEndedId, setLiveEndedId] = useState<string | null>(null);
   const [liveDialog, setLiveDialog] = useState<"close" | "save" | null>(null);
   const [liveSavePending, setLiveSavePending] = useState(false);
+  const [liveSaveError, setLiveSaveError] = useState("");
   const [liveDuckOriginal, setLiveDuckOriginal] = useState(false);
   const [livePolish, setLivePolish] = useState(false);
   const liveSeenRef = useRef("");
@@ -1106,6 +1118,7 @@ function App() {
           setLive(state);
           if (state.id !== liveSeenRef.current) {
             liveSeenRef.current = state.id;
+            setLiveSaveError("");
             setLiveEndedId(null);
             setLiveDialog(null);
             if (!state.background) {
@@ -1675,14 +1688,21 @@ function App() {
   };
 
   const chooseLiveSave = async (save: boolean) => {
-    if (!live || liveDecidedRef.current.has(live.id)) return;
+    if (!live || liveSavePending || liveDecidedRef.current.has(live.id)) return;
     liveDecidedRef.current.add(live.id);
+    setLiveSavePending(true);
+    setLiveSaveError("");
     try {
       await api.decideLiveSave(live.id, save);
+      setLive((current) => current?.id === live.id ? { ...current, saveVideo: save, decisionMade: true } : current);
       setLiveDialog(null);
     } catch (error) {
       liveDecidedRef.current.delete(live.id);
-      setNotice(`Không thể chốt lựa chọn lưu: ${describeError(error)}`);
+      const message = `Không thể chốt lựa chọn lưu: ${describeError(error)}`;
+      setLiveSaveError(message);
+      setNotice(message);
+    } finally {
+      setLiveSavePending(false);
     }
   };
 
@@ -3063,9 +3083,14 @@ function App() {
             duckOriginal={liveDuckOriginal}
             livePolish={livePolish}
             liveSavePending={liveSavePending}
+            liveSaveError={liveSaveError}
             onLiveSaveChange={(save) => void updateLiveSave(save)}
-            onLiveEnded={() => setLiveEndedId(live.id)}
-            onClose={() => setLiveDialog("close")}
+            onLiveSaveNow={() => void chooseLiveSave(true)}
+            onLiveEnded={() => {
+              setLiveEndedId(live.id);
+              void api.finishLivePlayback(live.id).catch((error) => setNotice(`Không thể cập nhật trình phát: ${describeError(error)}`));
+            }}
+            onClose={() => live.decisionMade || liveDecidedRef.current.has(live.id) ? void closeLive(true) : setLiveDialog("close")}
           />
         </div>
       )}
@@ -3086,6 +3111,7 @@ function App() {
               <>
                 <h2 id="live-dialog-title">Lưu video đã lồng tiếng?</h2>
                 <p>Dubora sẽ tạo video trong thư mục outputs nếu bạn chọn lưu.</p>
+                {liveSaveError && <p role="alert">{liveSaveError}</p>}
                 <div className="live-dialog-actions">
                   <button className="secondary-button" onClick={() => void chooseLiveSave(false)}>Không lưu</button>
                   <button className="primary-button" onClick={() => void chooseLiveSave(true)}>Lưu video</button>

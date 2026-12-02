@@ -11,6 +11,13 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.3.2] - 2026-12-02
+
+### Fixes
+
+- Show when live voice generation is complete and allow saving the dubbed video
+  immediately without interrupting playback.
+
 ## [4.3.1] - 2026-12-01
 
 ### Fixes
