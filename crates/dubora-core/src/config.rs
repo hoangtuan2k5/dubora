@@ -47,6 +47,7 @@ pub struct GeminiConfig {
     pub model: String,
     pub openai_base_url: Option<String>,
     pub google_translate: bool,
+    pub(crate) translation_batch_size: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl GeminiConfig {
@@ -64,6 +65,7 @@ impl GeminiConfig {
             model: DEFAULT_GEMINI_MODEL.to_owned(),
             openai_base_url: None,
             google_translate: false,
+            translation_batch_size: Default::default(),
         })
     }
 
@@ -73,6 +75,7 @@ impl GeminiConfig {
             model: "google-translate-gtx".to_owned(),
             openai_base_url: None,
             google_translate: true,
+            translation_batch_size: Default::default(),
         }
     }
 
@@ -80,6 +83,9 @@ impl GeminiConfig {
         let model = model.into();
         if model.trim().is_empty() {
             bail!("Model name cannot be empty");
+        }
+        if self.model != model.trim() {
+            self.translation_batch_size = Default::default();
         }
         self.model = model.trim().to_owned();
         Ok(self)

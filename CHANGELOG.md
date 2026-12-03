@@ -11,6 +11,12 @@ mục phiên bản mới khi muốn phát hành; mục `## [Chưa phát hành]` 
 
 ## [Chưa phát hành]
 
+## [4.3.3] - 2026-12-03
+
+### Fixes
+
+- Improve the subtitle translation prompt and adapt batch sizes to model limits.
+
 ## [4.3.2] - 2026-12-02
 
 ### Fixes

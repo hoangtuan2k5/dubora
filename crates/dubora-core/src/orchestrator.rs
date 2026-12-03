@@ -448,7 +448,7 @@ fn translation_cache_key(input: &Path, config: &crate::config::GeminiConfig) -> 
     let bytes = fs::read(input)
         .with_context(|| format!("Failed to read subtitle source {}", input.display()))?;
     Ok(tts_cache_key(
-        "gemini-translation-v3",
+        "gemini-translation-v4",
         &config.cache_identity(),
         "",
         &String::from_utf8_lossy(&bytes),
