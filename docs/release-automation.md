@@ -23,3 +23,9 @@ matching signed tag if it was created before publication failed.
 A manually pushed signed version tag still builds and publishes a release.
 Manual workflow dispatch builds artifacts only. The release job depends on the
 Windows build; the separate `Test` workflow is not a release dependency.
+
+Push a `ci/` branch or run `gh workflow run Test --ref <branch>` to run the
+Python, Rust, frontend and browser tests and build the Linux CLI on GitHub
+Actions. Manual dispatch is available after the workflow is on the default branch. Run
+`gh workflow run "Build Windows" --ref <branch>` to build the Windows installer
+there. Both workflows use the pushed branch; manual runs do not publish releases.

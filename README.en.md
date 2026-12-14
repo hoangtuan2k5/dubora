@@ -535,18 +535,10 @@ If no matching SRT exists, the script stops and prints the paths it tried.
   opt-in audio polish can also retain a quiet source bed.
 - Output keeps the same folder structure as `assets/video/`.
 
-### Linux packages (Ubuntu and Fedora)
+### Linux CLI from GitHub Actions
 
-The **Build Linux** workflow produces x86_64 `.deb` and `.rpm` packages.
-Download and extract `dubora-linux-x86_64` from a successful Actions run.
-
-```bash
-# Ubuntu 22.04 or newer
-sudo apt install ./Dubora_*.deb
-# Fedora: enable RPM Fusion for full FFmpeg first
-sudo dnf install ./Dubora-*.rpm
-```
-
-Linux packages depend on system `ffmpeg`, `ffprobe`, and `yt-dlp`. FFmpeg must
-include the `rubberband` filter (`ffmpeg -filters | grep rubberband`). Packages
-are available as Actions artifacts and are not automatically attached to Releases.
+The **Test** workflow builds the Linux x86_64 CLI as the `dubora-linux-x86_64`
+artifact. Download and extract it, then run `chmod +x dubora`. The binary uses
+system `ffmpeg`, `ffprobe`, and `yt-dlp`; FFmpeg must include the `rubberband`
+filter (`ffmpeg -filters | grep rubberband`). Artifacts are kept for three days
+and are not automatically attached to Releases.

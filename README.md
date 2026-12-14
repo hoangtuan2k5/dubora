@@ -543,23 +543,10 @@ Nếu không có SRT tương ứng, script dừng và in các đường dẫn đ
   xử lý âm thanh cho phép giữ thêm âm thanh nguồn ở mức nhỏ.
 - Output giữ cấu trúc thư mục tương ứng với `assets/video/`.
 
-### Gói cài Linux (Ubuntu và Fedora)
+### Linux CLI từ GitHub Actions
 
-Workflow **Build Linux** tạo gói `.deb` và `.rpm` cho máy x86_64. Tải artifact
-`dubora-linux-x86_64` từ lần chạy thành công trong GitHub Actions và giải nén.
-
-Ubuntu 22.04 trở lên:
-
-```bash
-sudo apt install ./Dubora_*.deb
-```
-
-Fedora (cần bật kho RPM Fusion cung cấp FFmpeg đầy đủ trước khi cài):
-
-```bash
-sudo dnf install ./Dubora-*.rpm
-```
-
-Gói Linux dùng `ffmpeg`, `ffprobe` và `yt-dlp` từ hệ thống. FFmpeg phải có
+Workflow **Test** build CLI cho Linux x86_64 và tải binary lên artifact
+`dubora-linux-x86_64`. Tải và giải nén artifact, rồi chạy `chmod +x dubora`.
+Binary dùng `ffmpeg`, `ffprobe` và `yt-dlp` từ hệ thống. FFmpeg phải có
 filter `rubberband`; kiểm tra bằng `ffmpeg -filters | grep rubberband`.
-Các gói này được tải ở Actions; chưa tự đính kèm GitHub Release.
+Artifact được giữ ba ngày và chưa tự đính kèm GitHub Release.

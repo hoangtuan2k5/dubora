@@ -1,9 +1,10 @@
 name: Test
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
 
 permissions:
   contents: read
@@ -11,7 +12,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
 
     steps:
       - uses: actions/checkout@v4
@@ -64,3 +65,40 @@ jobs:
           npm ci
           npm run build
           node --experimental-strip-types --test tests/livePlayback.test.ts
+
+      - name: Install browser for desktop UI tests
+        run: |
+          python -m pip install playwright==1.61.0
+          python -m playwright install --with-deps chromium
+
+      - name: Test desktop UI
+        working-directory: apps/desktop
+        run: |
+          npm run dev -- --host 127.0.0.1 --port 4178 --strictPort > "$RUNNER_TEMP/dubora-vite.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:4178/ > /dev/null; then break; fi
+            if ! kill -0 "$server" 2>/dev/null; then cat "$RUNNER_TEMP/dubora-vite.log"; exit 1; fi
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:4178/ > /dev/null || { cat "$RUNNER_TEMP/dubora-vite.log"; exit 1; }
+          python tests/live_save_ui.py
+          python tests/library_ui.py
+
+  linux-cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux CLI
+        run: cargo build --locked --release -p dubora-cli
+      - name: Upload Linux CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: dubora-linux-x86_64
+          path: target/release/dubora
+          if-no-files-found: error
+          retention-days: 3
