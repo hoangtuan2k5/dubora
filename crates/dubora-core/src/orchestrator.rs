@@ -551,10 +551,14 @@ async fn source_timeline_for_video(
         Err(error) => {
             let mut fallback = SourceTimeline::from_files(input_srt, clean_srt)?;
             let projected = fallback.project_required_anchor_times(&words);
-            let reason = format!(
-                "{}; granular timing matched below the configured threshold",
-                error
-            );
+            let reason = format!("{error:#}");
+            progress.event(ProgressEvent::new(
+                stage,
+                label,
+                format!(
+                    "Azure word timing could not be used; falling back to caption timing: {reason}"
+                ),
+            ));
             fallback.timing_provider = if projected > 0 {
                 Some("azureFastAnchorProjection".to_owned())
             } else {

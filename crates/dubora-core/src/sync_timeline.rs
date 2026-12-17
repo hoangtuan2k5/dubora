@@ -544,6 +544,8 @@ impl SourceTimeline {
         timeline.barriers = barriers;
         timeline.duration_ms = duration_ms;
         timeline.validate()?;
+        build_sync_layout(&timeline, &source)
+            .context("Granular timing cannot form a valid layout")?;
         Ok(timeline)
     }
 
@@ -2432,6 +2434,30 @@ mod tests {
                 .all(|token| token.confidence == TimingConfidence::Granular)
         );
         assert!(timeline.validate().is_ok());
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn granular_timing_rejects_a_segment_spanning_over_an_island_limit() {
+        let source = write_fixture(
+            "granular-oversized-island",
+            "1\n00:00:00,000 --> 00:00:04,000\nHello world.\n",
+        );
+        let words = [
+            GranularSourceWord {
+                text: "Hello".to_owned(),
+                start_ms: 0,
+                end_ms: 500,
+            },
+            GranularSourceWord {
+                text: "world".to_owned(),
+                start_ms: 61_000,
+                end_ms: 61_500,
+            },
+        ];
+        assert!(SourceTimeline::from_files_with_granular(&source, &source, &words).is_err());
+        let fallback = SourceTimeline::from_files(&source, &source).unwrap();
+        assert!(build_sync_layout(&fallback, &parse_srt(&source).unwrap()).is_ok());
         let _ = fs::remove_file(source);
     }
 
